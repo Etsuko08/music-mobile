@@ -40,7 +40,6 @@ class DjModuleAudioTest {
                 DjFilterAudioProcessor(),
                 DjTailAudioProcessor(),
                 DjAmbienceAudioProcessor(),
-                DelayAudioProcessor(),
             )) {
                 assertEquals(format, processor.configure(format))
                 processor.flush()
@@ -52,6 +51,25 @@ class DjModuleAudioTest {
                 assertArrayEquals(expected, ByteArray(output.remaining()).also { output.get(it) })
                 processor.reset()
             }
+        }
+        val stereo = AudioProcessor.AudioFormat(96_000, 2, C.ENCODING_PCM_16BIT)
+        val delay = DelayAudioProcessor()
+        assertEquals(stereo, delay.configure(stereo))
+        delay.flush()
+        assertTrue(delay.isActive)
+        val stereoSource = samples(2)
+        val expectedStereo = ByteArray(stereoSource.remaining()).also { stereoSource.duplicate().get(it) }
+        delay.queueInput(stereoSource)
+        val stereoOutput = delay.output
+        assertArrayEquals(expectedStereo, ByteArray(stereoOutput.remaining()).also { stereoOutput.get(it) })
+        delay.reset()
+
+        for (channels in listOf(6, 8)) {
+            val atmos = AudioProcessor.AudioFormat(48_000, channels, C.ENCODING_PCM_16BIT)
+            assertEquals(atmos, delay.configure(atmos))
+            delay.flush()
+            assertFalse(delay.isActive)
+            delay.reset()
         }
     }
 
