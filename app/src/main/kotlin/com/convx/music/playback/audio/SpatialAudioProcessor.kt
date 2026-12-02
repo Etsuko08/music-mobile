@@ -63,27 +63,29 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        if (inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount == 2 &&
+        delayLeft = ShortArray(0)
+        delayRight = ShortArray(0)
+        lowpassCoeff = if (inputAudioFormat.sampleRate > 0 && inputAudioFormat.channelCount == 2 &&
             inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
         ) {
-            val delaySamples = (inputAudioFormat.sampleRate * DELAY_MS / 1000f)
-                .roundToInt().coerceAtLeast(1)
-            if (delayLeft.size != delaySamples) {
-                delayLeft = ShortArray(delaySamples)
-                delayRight = ShortArray(delaySamples)
-            }
-            lowpassCoeff = (1.0 - exp(-2.0 * PI * 700.0 / inputAudioFormat.sampleRate)).toFloat()
-        } else {
-            delayLeft = ShortArray(0)
-            delayRight = ShortArray(0)
-        }
-        delayLeft.fill(0)
-        delayRight.fill(0)
+            (1.0 - exp(-2.0 * PI * 700.0 / inputAudioFormat.sampleRate)).toFloat()
+        } else 0f
         delayIndex = 0
         lowpassLeft = 0f
         lowpassRight = 0f
         processingActive = false
         borrowedOutput = AudioProcessor.EMPTY_BUFFER
+    }
+
+    private fun ensureDelayAllocated() {
+        val rate = inputAudioFormat.sampleRate
+        if (rate <= 0) return
+        val delaySamples = (rate * DELAY_MS / 1000f).roundToInt().coerceAtLeast(1)
+        if (delayLeft.size != delaySamples) {
+            delayLeft = ShortArray(delaySamples)
+            delayRight = ShortArray(delaySamples)
+            delayIndex = 0
+        }
     }
 
     override fun onReset() {
@@ -98,9 +100,18 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
         val frameCount = byteCount / BYTES_PER_FRAME
         borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
-        if (!enabled || delayLeft.isEmpty()) {
+        if (!enabled || inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount != 2 ||
+            inputAudioFormat.encoding != C.ENCODING_PCM_16BIT
+        ) {
             // Do not replay crossfeed from a previous enabled interval.
             if (processingActive) onFlush()
+            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
+            inputBuffer.position(inputBuffer.limit())
+            return
+        }
+
+        ensureDelayAllocated()
+        if (delayLeft.isEmpty()) {
             borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
             inputBuffer.position(inputBuffer.limit())
             return

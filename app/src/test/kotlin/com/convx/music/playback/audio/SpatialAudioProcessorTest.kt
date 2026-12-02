@@ -51,6 +51,19 @@ class SpatialAudioProcessorTest {
     }
 
     @Test
+    fun `toggling enabled after idle flush allocates delay line and processes cleanly`() {
+        val processor = configured(enabled = false)
+        processor.queueInput(frames(listOf(1000 to -1000)))
+        assertEquals(4, processor.output.remaining())
+
+        processor.enabled = true
+        processor.queueInput(frames(listOf(1000 to 0)))
+        val output = processor.output.order(ByteOrder.nativeOrder()).asShortBuffer()
+        assertTrue(output.get().toInt() > 0)
+        assertTrue(output.get().toInt() < 0)
+    }
+
+    @Test
     fun `full scale stereo does not saturate after crossfeed fills`() {
         for (sampleRate in listOf(44_100, 48_000, 96_000)) {
             for (pair in listOf(32767 to -32768, 32767 to 32767, -32768 to -32768, 32767 to 0)) {

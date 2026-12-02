@@ -185,6 +185,7 @@ class CanvasVideoController internal constructor(
     internal val exoPlayer: ExoPlayer,
     private val scope: CoroutineScope,
     private val hasDownloadedCanvas: (String) -> Boolean = { false },
+    private val evictVideoStreamCache: (String) -> Unit = {},
 ) {
     /** Loop-level dissolve: out on a track change, in on the first frame. */
     internal val fade = Animatable(0f)
@@ -205,6 +206,7 @@ class CanvasVideoController internal constructor(
     private var fadeInJob: Job? = null
     private var liveSampleJob: Job? = null
     private var videoLoadTimeoutJob: Job? = null
+    private var lastSyncSeekElapsedMs = 0L
     internal var videoReady by mutableStateOf(false)
         private set
     internal var videoFailed by mutableStateOf(false)
@@ -262,11 +264,14 @@ class CanvasVideoController internal constructor(
     }
 
     internal fun onError() {
-        if (loadingVideoStream != null) {
+        val failedStream = loadingVideoStream
+        if (failedStream != null) {
             videoLoadTimeoutJob?.cancel()
             videoReady = false
             videoFailed = true
             videoLoading = false
+            runCatching { com.convx.music.utils.YTPlayerUtils.forceRefreshForVideo(failedStream.videoId) }
+            runCatching { evictVideoStreamCache(failedStream.videoId) }
             return
         }
         val next = if (loadingUrl == primary) fallback else null
@@ -276,6 +281,32 @@ class CanvasVideoController internal constructor(
             exoPlayer.setMediaItem(mediaItem(id, next))
             exoPlayer.prepare()
         }
+    }
+
+    internal fun onVideoEnded() {
+        if (loadingVideoStream != null) {
+            videoLoadTimeoutJob?.cancel()
+            videoLoading = false
+            videoFailed = false
+            // Shorter OMVs opened past their end reach STATE_ENDED without rendering a frame;
+            // keep the surface non-failed instead of spinning until the 20s load timeout.
+            videoReady = true
+        }
+    }
+
+    internal fun beginStreamReload() {
+        val stream = loadingVideoStream ?: return
+        videoLoadTimeoutJob?.cancel()
+        videoLoadTimeoutJob = null
+        loadingVideoStream = null
+        loadingUrl = null
+        videoReady = false
+        videoFailed = false
+        videoLoading = true
+        lastSyncSeekElapsedMs = 0L
+        runCatching { evictVideoStreamCache(stream.videoId) }
+        runCatching { exoPlayer.stop() }
+        runCatching { exoPlayer.clearMediaItems() }
     }
 
     internal suspend fun load(mediaId: String?, primary: String?, fallback: String?, fadeOutMillis: Int) {
@@ -318,8 +349,11 @@ class CanvasVideoController internal constructor(
         liveSampleJob = null
         val switchFadeOutMs = fadeOutMillis.coerceIn(0, VIDEO_SWITCH_FADE_OUT_MS)
         if (fade.value > 0f) {
-            if (switchFadeOutMs > 0) fade.animateTo(0f, tween(switchFadeOutMs, easing = SeamlessEasing))
-            else fade.snapTo(0f)
+            if (switchFadeOutMs > 0) {
+                fadeInJob = scope.launch { fade.animateTo(0f, tween(switchFadeOutMs, easing = SeamlessEasing)) }
+            } else {
+                fade.snapTo(0f)
+            }
         }
         showingVideo = true
         loadingVideoStream = stream
@@ -332,6 +366,7 @@ class CanvasVideoController internal constructor(
         videoReady = false
         videoFailed = false
         videoLoading = true
+        lastSyncSeekElapsedMs = 0L
         videoLoadTimeoutJob?.cancel()
         videoLoadTimeoutJob = scope.launch {
             kotlinx.coroutines.delay(VIDEO_LOAD_TIMEOUT_MS)
@@ -382,6 +417,7 @@ class CanvasVideoController internal constructor(
         videoReady = false
         videoFailed = false
         videoLoading = false
+        lastSyncSeekElapsedMs = 0L
         runCatching { exoPlayer.stop() }
         runCatching { exoPlayer.clearMediaItems() }
         // Deliberately keep the TextureView bound: the canvas loop that loads next
@@ -391,7 +427,10 @@ class CanvasVideoController internal constructor(
     }
 
     internal fun seekTo(positionMs: Long) {
-        if (loadingVideoStream != null) exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
+        if (loadingVideoStream != null) {
+            lastSyncSeekElapsedMs = android.os.SystemClock.elapsedRealtime()
+            exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
+        }
     }
 
     internal fun synchronizeTo(audioPlayer: Player) {
@@ -404,12 +443,19 @@ class CanvasVideoController internal constructor(
         if (exoPlayer.playbackParameters.speed != targetSpeed) {
             exoPlayer.setPlaybackSpeed(targetSpeed)
         }
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (exoPlayer.playbackState == Player.STATE_READY &&
+            nowMs - lastSyncSeekElapsedMs < VIDEO_SYNC_SEEK_COOLDOWN_MS
+        ) {
+            return
+        }
         computeVideoSyncTargetMs(
             videoPlaybackState = exoPlayer.playbackState,
             videoPositionMs = exoPlayer.currentPosition,
             videoDurationMs = exoPlayer.duration,
             audioPositionMs = audioPlayer.currentPosition,
         )?.let { targetMs ->
+            lastSyncSeekElapsedMs = nowMs
             exoPlayer.seekTo(targetMs)
         }
     }
@@ -419,6 +465,7 @@ class CanvasVideoController internal constructor(
         videoReady = false
         videoFailed = false
         videoLoading = true
+        lastSyncSeekElapsedMs = 0L
         videoLoadTimeoutJob?.cancel()
         videoLoadTimeoutJob = scope.launch {
             kotlinx.coroutines.delay(VIDEO_LOAD_TIMEOUT_MS)
@@ -474,6 +521,7 @@ private const val VIDEO_FADE_OUT_MAX_MS = 1_400
 private const val VIDEO_SWITCH_FADE_OUT_MS = 160
 internal const val VIDEO_SYNC_THRESHOLD_MS = 1_200L
 internal const val VIDEO_END_MARGIN_MS = 500L
+private const val VIDEO_SYNC_SEEK_COOLDOWN_MS = 2_000L
 private const val POSTER_MAX_PX = 720f
 private const val VIDEO_TAG = "CanvasVideo"
 private const val VIDEO_CACHE_PREFIX = "etsuko-video-picture:"
@@ -556,12 +604,18 @@ fun rememberCanvasVideoController(
             exoPlayer = player,
             scope = scope,
             hasDownloadedCanvas = { id -> downloadUtil.downloadCache.isCached("$id#canvas", 0, 1) },
+            evictVideoStreamCache = { videoId ->
+                runCatching { downloadUtil.playerCache.removeResource("$VIDEO_CACHE_PREFIX$videoId") }
+            },
         )
     }
     DisposableEffect(controller) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() = controller.onFirstFrame()
             override fun onVideoSizeChanged(videoSize: VideoSize) = controller.onVideoSize(videoSize)
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) controller.onVideoEnded()
+            }
             override fun onPlayerError(error: PlaybackException) = controller.onError()
         }
         controller.exoPlayer.addListener(listener)

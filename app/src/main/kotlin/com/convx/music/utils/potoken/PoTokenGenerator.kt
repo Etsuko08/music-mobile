@@ -87,32 +87,47 @@ class PoTokenGenerator {
         val (poTokenGenerator, streamingPot, hasBeenRecreated) =
             webPoTokenGenLock.withLock {
                 val currentGenerator = webPoTokenGenerator
+                val currentStreamingPot = webPoTokenStreamingPot
                 val shouldRecreate =
-                    forceRecreate || currentGenerator == null || currentGenerator.isExpired || webPoTokenSessionId != sessionId
+                    forceRecreate ||
+                        currentGenerator == null ||
+                        currentGenerator.isExpired ||
+                        webPoTokenSessionId != sessionId ||
+                        currentStreamingPot == null
 
-                val activeGenerator = if (shouldRecreate) {
+                if (shouldRecreate) {
                     Timber.tag(TAG).d("Creating new PoTokenWebView (forceRecreate=$forceRecreate)")
-                    webPoTokenSessionId = sessionId
+                    val staleGenerator = webPoTokenGenerator
+                    webPoTokenGenerator = null
+                    webPoTokenSessionId = null
+                    webPoTokenStreamingPot = null
 
-                    withContext(Dispatchers.Main) {
-                        webPoTokenGenerator?.close()
+                    if (staleGenerator != null) {
+                        withContext(NonCancellable + Dispatchers.Main) {
+                            runCatching { staleGenerator.close() }
+                        }
                     }
 
                     val newGenerator = PoTokenWebView.getNewPoTokenGenerator(CipherDeobfuscator.appContext)
+                    val newStreamingPot = try {
+                        // The streaming poToken must succeed before committing the session;
+                        // otherwise a timeout leaves a half-initialized generator cached.
+                        newGenerator.generatePoToken(sessionId)
+                    } catch (t: Throwable) {
+                        withContext(NonCancellable + Dispatchers.Main) {
+                            runCatching { newGenerator.close() }
+                        }
+                        throw t
+                    }
+                    webPoTokenSessionId = sessionId
                     webPoTokenGenerator = newGenerator
-
-                    // The streaming poToken needs to be generated exactly once before generating
-                    // any other (player) tokens.
-                    webPoTokenStreamingPot = newGenerator.generatePoToken(sessionId)
+                    webPoTokenStreamingPot = newStreamingPot
                     Timber.tag(TAG).d("Streaming poToken generated for sessionId=${webPoTokenSessionId?.take(20)}...")
 
-                    newGenerator
+                    Triple(newGenerator, newStreamingPot, true)
                 } else {
-                    currentGenerator
+                    Triple(currentGenerator, currentStreamingPot, false)
                 }
-
-                val streamingPot = webPoTokenStreamingPot ?: error("Streaming poToken is unavailable")
-                Triple(activeGenerator, streamingPot, shouldRecreate)
             }
 
         val playerPot = try {

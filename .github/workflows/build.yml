@@ -63,6 +63,15 @@ jobs:
         env:
           _JAVA_OPTIONS: "-Xmx4g -XX:ReservedCodeCacheSize=512m"
         run: |
+          ./gradlew :innertube:test \
+            --tests com.music.innertube.RetryPolicyTest \
+            --tests com.music.innertube.PlayerMapperTest \
+            --tests com.music.innertube.OfficialVideoResolverTest \
+            --tests com.music.innertube.AlbumMapperTest \
+            --tests com.music.innertube.DataSyncIdTest \
+            --tests com.music.innertube.SearchPageTest \
+            --tests com.music.innertube.SearchSummaryPageTest \
+            -Dorg.gradle.jvmargs="-Xmx4096M -XX:+UseG1GC -XX:ReservedCodeCacheSize=512M" --no-configuration-cache --console=plain --warning-mode summary
           ./gradlew :app:testArm64GmsDebugUnitTest \
             --tests com.convx.music.utils.AudioFormatCandidatesTest \
             --tests com.convx.music.utils.BotDetectionMitigatorTest \

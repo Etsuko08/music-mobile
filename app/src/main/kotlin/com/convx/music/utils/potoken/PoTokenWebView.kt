@@ -7,8 +7,10 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.annotation.MainThread
 import androidx.collection.ArrayMap
-import com.music.innertube.YouTube
 import com.convx.music.BuildConfig
+import com.convx.music.utils.YTPlayerUtils
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -17,25 +19,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Headers.Companion.toHeaders
-import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import timber.log.Timber
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Collections
-import kotlin.coroutines.Continuation
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class PoTokenWebView private constructor(
     context: Context,
     // to be used exactly once only during initialization!
-    private val continuation: Continuation<PoTokenWebView>,
+    private val continuation: CancellableContinuation<PoTokenWebView>,
 ) {
     private val webView = WebView(context)
     private val scope = MainScope()
+    private val initSettled = AtomicBoolean(false)
     private val poTokenContinuations =
-        Collections.synchronizedMap(ArrayMap<String, Continuation<String>>())
+        Collections.synchronizedMap(ArrayMap<String, CancellableContinuation<String>>())
     private val exceptionHandler = CoroutineExceptionHandler { _, t ->
         onInitializationErrorCloseAndCancel(t)
     }
@@ -66,7 +68,10 @@ class PoTokenWebView private constructor(
                     Timber.tag(TAG).e("This WebView implementation is broken: $fmt")
 
                     onInitializationErrorCloseAndCancel(exception)
-                    popAllPoTokenContinuations().forEach { (_, cont) -> cont.resumeWithException(exception) }
+                    val closedErr = exception
+                    popAllPoTokenContinuations().forEach { (_, cont) ->
+                        if (cont.isActive) runCatching { cont.resumeWithException(closedErr) }
+                    }
                 }
                 return super.onConsoleMessage(m)
             }
@@ -185,7 +190,9 @@ class PoTokenWebView private constructor(
     @JavascriptInterface
     fun onMinterCreated() {
         Timber.tag(TAG).d("poToken minter created successfully, initialization complete")
-        continuation.resume(this)
+        if (initSettled.compareAndSet(false, true) && continuation.isActive) {
+            continuation.resume(this)
+        }
     }
     //endregion
 
@@ -195,6 +202,13 @@ class PoTokenWebView private constructor(
             suspendCancellableCoroutine { cont ->
                 Timber.tag(TAG).d("generatePoToken() called with identifier $identifier")
                 addPoTokenEmitter(identifier, cont)
+                cont.invokeOnCancellation {
+                    synchronized(poTokenContinuations) {
+                        if (poTokenContinuations[identifier] === cont) {
+                            poTokenContinuations.remove(identifier)
+                        }
+                    }
+                }
                 webView.evaluateJavascript(
                     """try {
                         identifier = "$identifier"
@@ -223,7 +237,9 @@ class PoTokenWebView private constructor(
         if (BuildConfig.DEBUG) {
             Timber.tag(TAG).e("obtainPoToken error from JavaScript: $error")
         }
-        popPoTokenContinuation(identifier)?.resumeWithException(buildExceptionForJsError(error))
+        popPoTokenContinuation(identifier)?.let { cont ->
+            if (cont.isActive) runCatching { cont.resumeWithException(buildExceptionForJsError(error)) }
+        }
     }
 
     /**
@@ -233,15 +249,17 @@ class PoTokenWebView private constructor(
     @JavascriptInterface
     fun onObtainPoTokenResult(identifier: String, poTokenU8: String) {
         Timber.tag(TAG).d("Generated poToken (before decoding): identifier=$identifier poTokenU8=$poTokenU8")
+        val cont = popPoTokenContinuation(identifier) ?: return
+        if (!cont.isActive) return
         val poToken = try {
             u8ToBase64(poTokenU8)
         } catch (t: Throwable) {
-            popPoTokenContinuation(identifier)?.resumeWithException(t)
+            runCatching { cont.resumeWithException(t) }
             return
         }
 
         Timber.tag(TAG).d("Generated poToken: identifier=$identifier poToken=$poToken")
-        popPoTokenContinuation(identifier)?.resume(poToken)
+        runCatching { cont.resume(poToken) }
     }
 
     val isExpired: Boolean
@@ -249,15 +267,15 @@ class PoTokenWebView private constructor(
     //endregion
 
     //region Handling multiple emitters
-    private fun addPoTokenEmitter(identifier: String, continuation: Continuation<String>) {
+    private fun addPoTokenEmitter(identifier: String, continuation: CancellableContinuation<String>) {
         poTokenContinuations[identifier] = continuation
     }
 
-    private fun popPoTokenContinuation(identifier: String): Continuation<String>? {
+    private fun popPoTokenContinuation(identifier: String): CancellableContinuation<String>? {
         return poTokenContinuations.remove(identifier)
     }
 
-    private fun popAllPoTokenContinuations(): Map<String, Continuation<String>> {
+    private fun popAllPoTokenContinuations(): Map<String, CancellableContinuation<String>> {
         val result = poTokenContinuations.toMap()
         poTokenContinuations.clear()
         return result
@@ -282,23 +300,27 @@ class PoTokenWebView private constructor(
                 ).toHeaders())
                 .url(url)
             val response = withContext(Dispatchers.IO) {
-                httpClient.newCall(requestBuilder.build()).execute()
+                YTPlayerUtils.httpClient.newCall(requestBuilder.build()).execute()
             }
-            val httpCode = response.code
-            if (httpCode != 200) {
-                onInitializationErrorCloseAndCancel(PoTokenException("Invalid response code: $httpCode"))
-            } else {
-                val body = withContext(Dispatchers.IO) {
-                    response.body.string()
+            response.use { res ->
+                val httpCode = res.code
+                if (httpCode != 200) {
+                    onInitializationErrorCloseAndCancel(PoTokenException("Invalid response code: $httpCode"))
+                } else {
+                    val body = withContext(Dispatchers.IO) {
+                        res.body.string()
+                    }
+                    handleResponseBody(body)
                 }
-                handleResponseBody(body)
             }
         }
     }
 
     private fun onInitializationErrorCloseAndCancel(error: Throwable) {
         close()
-        continuation.resumeWithException(error)
+        if (initSettled.compareAndSet(false, true) && continuation.isActive) {
+            continuation.resumeWithException(error)
+        }
     }
 
     private var closed = false
@@ -308,6 +330,13 @@ class PoTokenWebView private constructor(
         if (closed) return
         closed = true
         scope.cancel()
+        if (initSettled.compareAndSet(false, true) && continuation.isActive) {
+            continuation.resumeWithException(CancellationException("PoTokenWebView closed"))
+        }
+        val cancelError = CancellationException("PoTokenWebView closed")
+        popAllPoTokenContinuations().forEach { (_, cont) ->
+            if (cont.isActive) runCatching { cont.resumeWithException(cancelError) }
+        }
 
         webView.clearHistory()
         webView.clearCache(true)
@@ -327,10 +356,6 @@ class PoTokenWebView private constructor(
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
         private const val JS_INTERFACE = "PoTokenWebView"
-
-        private val httpClient = OkHttpClient.Builder()
-            .proxy(YouTube.proxy)
-            .build()
 
         suspend fun getNewPoTokenGenerator(context: Context): PoTokenWebView {
             return withContext(Dispatchers.Main) {

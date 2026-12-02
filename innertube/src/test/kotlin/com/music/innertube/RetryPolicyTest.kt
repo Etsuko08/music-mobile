@@ -19,4 +19,12 @@ class RetryPolicyTest {
         assertEquals(mapOf("SAPISID" to "abc", "__Secure-3PAPISID" to "def", "padded" to "x=="), cookies)
         assertTrue(parseCookieString("").isEmpty())
     }
+
+    @Test fun rateLimitExceptionPreservesCauseAndRetryAfter() {
+        val cause = IllegalStateException("HTTP 429")
+        val ex = InnerTubeRateLimitException(45_000L, cause)
+        assertEquals(45_000L, ex.retryAfterMillis)
+        assertSame(cause, ex.cause)
+        assertTrue(ex.message!!.contains("45000"))
+    }
 }

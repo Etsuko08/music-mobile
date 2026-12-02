@@ -69,8 +69,10 @@ internal fun YouTubeVideoPane(
     var interactionEpoch by remember { mutableIntStateOf(0) }
     var inlineControls by remember(stream.mediaId) { mutableStateOf(false) }
     val playing by connection.isPlaying.collectAsStateWithLifecycle()
+    val videoLookup by connection.videoStreamLookup.collectAsStateWithLifecycle()
     val firstFrame = videoController.videoReady
-    val failed = videoController.videoFailed
+    val failed = videoController.videoFailed ||
+        (fullscreenOnly && videoLookup is com.convx.music.playback.VideoStreamLookup.Unavailable)
     val paneVideoAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(if (reduceMotion) 1 else 260),
@@ -119,10 +121,10 @@ internal fun YouTubeVideoPane(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(stringResource(R.string.video_unavailable), color = Color.White)
                     TextButton(onClick = {
-                        // The cached URL is usually the reason it failed; drop it
-                        // and resolve a fresh one instead of replaying the dead one.
+                        // The cached URL is usually the reason it failed; drop both it and any
+                        // partial video cache entry before resolving a fresh stream.
                         YTPlayerUtils.forceRefreshForVideo(stream.videoId)
-                        videoController.retryVideo()
+                        videoController.beginStreamReload()
                         connection.requestVideoStream(stream.mediaId)
                     }) {
                         Text(stringResource(R.string.video_retry), color = Color.White)

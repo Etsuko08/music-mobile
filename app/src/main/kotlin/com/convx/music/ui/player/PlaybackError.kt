@@ -85,8 +85,12 @@ fun PlaybackError(
     }
     val clipboard = LocalClipboardManager.current
 
-    // Age-restricted content typically returns 403 Forbidden or contains age-related messages
-    val isAgeRestricted = rawErrorMessage.contains("age", ignoreCase = true) ||
+    // Age-restricted content typically returns 403 Forbidden or contains age-related messages.
+    // Do not misclassify YouTube's guest bot-check / rate-limit errors as age restrictions.
+    val isBotChallenge = com.convx.music.utils.BotDetectionMitigator.isBotDetectionError(rawErrorMessage) &&
+        !rawErrorMessage.contains("age", ignoreCase = true)
+    val isAgeRestricted = !isBotChallenge && (
+        rawErrorMessage.contains("age", ignoreCase = true) ||
             rawErrorMessage.contains("Sign in to confirm your age", ignoreCase = true) ||
             rawErrorMessage.contains("LOGIN_REQUIRED", ignoreCase = true) ||
             rawErrorMessage.contains("confirm your age", ignoreCase = true) ||
@@ -96,6 +100,7 @@ fun PlaybackError(
             // covers 404/429/5xx too, and claiming "age-restricted" for those
             // sent people chasing the wrong problem.
             httpStatus == 403
+        )
     
     val errorMessage = if (isAgeRestricted) {
         "This app does not support playing age-restricted songs. We are working on fixing this issue."

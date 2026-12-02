@@ -76,10 +76,53 @@ class YTPlayerUtilsPolicyTest {
         val vr161Headers = YTPlayerUtils.buildGooglevideoHeaders("https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&cver=1.61.48&itag=140")
         assertEquals(YouTubeClient.ANDROID_VR_1_61_48.userAgent, vr161Headers["User-Agent"])
 
+        val ipadHeaders = YTPlayerUtils.buildGooglevideoHeaders("https://rr1.googlevideo.com/videoplayback?c=IOS&cver=21.03.3&itag=140")
+        assertEquals(YouTubeClient.IPADOS.userAgent, ipadHeaders["User-Agent"])
+
         val webHeaders = YTPlayerUtils.buildGooglevideoHeaders("https://rr1.googlevideo.com/videoplayback?c=WEB_REMIX&itag=140")
         assertEquals(YouTubeClient.USER_AGENT_WEB, webHeaders["User-Agent"])
         assertEquals(YouTubeClient.ORIGIN_YOUTUBE_MUSIC, webHeaders["Origin"])
         assertEquals(YouTubeClient.REFERER_YOUTUBE_MUSIC, webHeaders["Referer"])
+    }
+
+    @Test
+    fun `bot challenge retry only repeats guest resolution when visitorData actually rotated`() {
+        assertTrue(
+            YTPlayerUtils.shouldRetryPlaybackResolution(
+                isFailure = true,
+                isGeoRestricted = false,
+                isBotChallenge = true,
+                isLoggedIn = false,
+                guestSessionRotated = true,
+            )
+        )
+        assertFalse(
+            YTPlayerUtils.shouldRetryPlaybackResolution(
+                isFailure = true,
+                isGeoRestricted = false,
+                isBotChallenge = true,
+                isLoggedIn = false,
+                guestSessionRotated = false,
+            )
+        )
+        assertFalse(
+            YTPlayerUtils.shouldRetryPlaybackResolution(
+                isFailure = true,
+                isGeoRestricted = false,
+                isBotChallenge = true,
+                isLoggedIn = true,
+                guestSessionRotated = false,
+            )
+        )
+        assertFalse(
+            YTPlayerUtils.shouldRetryPlaybackResolution(
+                isFailure = true,
+                isGeoRestricted = true,
+                isBotChallenge = false,
+                isLoggedIn = false,
+                guestSessionRotated = true,
+            )
+        )
     }
 
     @Test

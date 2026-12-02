@@ -42,4 +42,24 @@ class ChunkedDataSourceTest {
         assertNull(parseProbeTotalLength(responseCode = 206, responseHeaders = headers))
         assertNull(parseProbeTotalLength(responseCode = null, responseHeaders = mapOf("content-length" to listOf("1"))))
     }
+
+    @Test
+    fun `416 Content-Range total resolves cleanly while wildcard 416 returns null`() {
+        assertEquals(
+            3_145_728L,
+            parseProbeTotalLength(
+                responseCode = 416,
+                responseHeaders = mapOf("Content-Range" to listOf("bytes */3145728")),
+            )
+        )
+        assertNull(
+            parseProbeTotalLength(
+                responseCode = 416,
+                responseHeaders = mapOf(
+                    "Content-Range" to listOf("bytes */*"),
+                    "Content-Length" to listOf("1"),
+                ),
+            )
+        )
+    }
 }

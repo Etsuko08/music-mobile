@@ -216,13 +216,20 @@ object YTPlayerUtils {
 
     private suspend fun resolveVideoStreamAttempt(videoId: String): VideoStreamAttempt {
         var sawBotChallenge = false
+        var vrBotChallenged = false
         for (client in VIDEO_STREAM_CLIENTS) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (vrBotChallenged && client.clientName == "ANDROID_VR") {
+                Timber.tag("VideoStream").d("Skipping redundant %s after ANDROID_VR bot challenge", client.clientName)
+                continue
+            }
             try {
                 val playerResult = YouTube.player(videoId, null, client, null, null)
                 playerResult.onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
-                    if (error is com.music.innertube.InnerTubeRateLimitException) {
+                    if (error is com.music.innertube.InnerTubeRateLimitException ||
+                        (error is io.ktor.client.plugins.ResponseException && error.response.status.value == 429)
+                    ) {
                         Timber.tag("VideoStream").w("Rate limited on %s; stopping video resolution", client.clientName)
                         return VideoStreamAttempt(stream = null, sawBotChallenge = true, rateLimited = true)
                     }
@@ -233,6 +240,7 @@ object YTPlayerUtils {
                     val reason = response.playabilityStatus.reason
                     if (status == "LOGIN_REQUIRED" || BotDetectionMitigator.isBotDetectionError(reason)) {
                         sawBotChallenge = true
+                        if (client.clientName == "ANDROID_VR") vrBotChallenged = true
                     }
                     continue
                 }
@@ -258,7 +266,13 @@ object YTPlayerUtils {
                     } else {
                         rawUrl
                     }
-                    val length = probeVideoUrl(url, client.userAgent, format.mimeType) ?: continue
+                    val length = probeVideoUrl(
+                        url = url,
+                        userAgent = client.userAgent,
+                        mimeType = format.mimeType,
+                        expectedLength = format.contentLength,
+                        approxDurationMs = format.approxDurationMs?.toLongOrNull(),
+                    ) ?: continue
                     Timber.tag("VideoStream").d("Playable video: %s, %sp", client.clientName, format.height)
                     val stream = VideoStream(
                         videoId, url,
@@ -336,7 +350,14 @@ object YTPlayerUtils {
                 headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.VISIONOS.userAgent
             }
             clientParam.startsWith("IOS") -> {
-                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.IOS.userAgent
+                val cver = Regex("[?&]cver=([^&]+)", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.get(1)
+                val iosUserAgent = if (cver?.startsWith("21.03.3") == true) {
+                    YouTubeClient.IPADOS.userAgent
+                } else {
+                    YouTubeClient.IOS.userAgent
+                }
+                headers["User-Agent"] = fallbackUserAgent ?: iosUserAgent
             }
             clientParam.startsWith("ANDROID_VR") -> {
                 val cver = Regex("[?&]cver=([^&]+)", RegexOption.IGNORE_CASE)
@@ -373,7 +394,13 @@ object YTPlayerUtils {
      * zero. Only a small prefix is read, so a huge body can never OOM the app.
      * Accepts 200 as well as 206 because some CDN edges ignore Range.
      */
-    private fun probeVideoUrl(url: String, userAgent: String, mimeType: String): Long? {
+    private fun probeVideoUrl(
+        url: String,
+        userAgent: String,
+        mimeType: String,
+        expectedLength: Long? = null,
+        approxDurationMs: Long? = null,
+    ): Long? {
         val requestBuilder = okhttp3.Request.Builder()
             .url(url)
             .header("Accept", "*/*")
@@ -383,7 +410,7 @@ object YTPlayerUtils {
         }
         val request = requestBuilder.build()
         return try {
-            httpClient.newCall(request).execute().use { result ->
+            val totalLength = httpClient.newCall(request).execute().use { result ->
                 if (result.code != 200 && result.code != 206) return@use null
                 // Read at most the probe size. `readByteArray(n)` insists on
                 // exactly n bytes and would reject a short but valid clip.
@@ -404,13 +431,36 @@ object YTPlayerUtils {
                     Timber.tag("VideoStream").d("Probe rejected: not a playable container (%s)", mimeType)
                     return@use null
                 }
-                val contentRange = result.header("Content-Range")
-                val total = when {
-                    contentRange != null -> contentRange.substringAfterLast('/', "").trim().toLongOrNull()
-                    else -> result.header("Content-Length")?.toLongOrNull()
+                val parsedTotal = com.convx.music.playback.parseProbeTotalLength(
+                    responseCode = result.code,
+                    responseHeaders = result.headers.toMultimap(),
+                )
+                parsedTotal ?: expectedLength?.takeIf { it > 0L } ?: VIDEO_PROBE_BYTES
+            } ?: return null
+
+            // Reject ~1 MiB preview-window video URLs before handing them to Video Mode,
+            // so guest devices fall back cleanly instead of failing right after buffering.
+            val isShortClip = approxDurationMs != null && approxDurationMs <= 90_000L
+            val knownLength = totalLength.takeIf { it > VIDEO_PROBE_BYTES } ?: expectedLength?.takeIf { it > 0L }
+            if (!isShortClip && (knownLength == null || knownLength > MIN_NON_PREVIEW_BYTES)) {
+                val checkStart = knownLength
+                    ?.let { minOf(PROBE_OFFSET_BYTES, (it - PROBE_READ_BYTES).coerceAtLeast(MIN_NON_PREVIEW_BYTES)) }
+                    ?: PROBE_OFFSET_BYTES
+                val checkEnd = minOf(checkStart + PROBE_RANGE_BYTES - 1, knownLength?.minus(1) ?: Long.MAX_VALUE)
+                val tailResult = probeStreamRange(
+                    url = url,
+                    start = checkStart,
+                    end = checkEnd,
+                    expectedLength = knownLength,
+                    clientUserAgent = userAgent,
+                    minTotalBytes = MIN_NON_PREVIEW_BYTES,
+                )
+                if (tailResult != ProbeResult.Readable) {
+                    Timber.tag("VideoStream").d("Video probe rejected preview/truncated URL (%s) at offset %d", tailResult, checkStart)
+                    return null
                 }
-                total?.takeIf { it > 0L }
             }
+            totalLength
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -871,7 +921,9 @@ object YTPlayerUtils {
         )
 
         val firstFailure = firstAttempt.exceptionOrNull()
-        if (firstFailure is com.music.innertube.InnerTubeRateLimitException) {
+        if (firstFailure is com.music.innertube.InnerTubeRateLimitException ||
+            (firstFailure is io.ktor.client.plugins.ResponseException && firstFailure.response.status.value == 429)
+        ) {
             BotDetectionMitigator.recordBotChallenge()
             return firstAttempt
         }
@@ -882,20 +934,32 @@ object YTPlayerUtils {
         val isGeoRestricted = BotDetectionMitigator.isGeoError(firstFailure?.message)
 
         if (firstAttempt.isFailure && !isGeoRestricted) {
+            val isLoggedIn = !YouTube.cookie.isNullOrBlank()
             val isBotChallenge = BotDetectionMitigator.isBotDetectionError(firstFailure?.message)
             if (isBotChallenge) {
                 BotDetectionMitigator.recordBotChallenge()
                 poTokenGenerator.invalidateSession()
             }
-            // Refresh guest metadata only for explicit session challenges. A CDN
-            // 403, timeout or unavailable track does not establish a broken identity.
-            val label = if (YouTube.cookie == null) "guest" else "signed-in user"
-            Timber.tag(TAG).w("Playback failed for $label. Retrying resolution...")
-            if (BotDetectionMitigator.notifyPlaybackFailure(
-                    isLoggedIn = !YouTube.cookie.isNullOrBlank(),
+            val label = if (isLoggedIn) "signed-in user" else "guest"
+            Timber.tag(TAG).w("Playback failed for $label (botChallenge=$isBotChallenge).")
+            val rotated = if (BotDetectionMitigator.notifyPlaybackFailure(
+                    isLoggedIn = isLoggedIn,
                     errorMessage = firstFailure?.message,
                 )) {
                 BotDetectionMitigator.rotateGuestSession(forceOnBotChallenge = isBotChallenge)
+            } else {
+                false
+            }
+            if (!shouldRetryPlaybackResolution(
+                    isFailure = firstAttempt.isFailure,
+                    isGeoRestricted = isGeoRestricted,
+                    isBotChallenge = isBotChallenge,
+                    isLoggedIn = isLoggedIn,
+                    guestSessionRotated = rotated,
+                )
+            ) {
+                Timber.tag(TAG).w("Skipping second playback resolution burst (rotated=$rotated, loggedIn=$isLoggedIn)")
+                return firstAttempt
             }
             val retryResult = resolvePlaybackData(
                 videoId = videoId,
@@ -907,6 +971,7 @@ object YTPlayerUtils {
             )
             val retryFailure = retryResult.exceptionOrNull()
             if (retryFailure is com.music.innertube.InnerTubeRateLimitException ||
+                (retryFailure is io.ktor.client.plugins.ResponseException && retryFailure.response.status.value == 429) ||
                 BotDetectionMitigator.isBotDetectionError(retryFailure?.message)
             ) {
                 BotDetectionMitigator.recordBotChallenge()
@@ -916,6 +981,22 @@ object YTPlayerUtils {
         }
 
         return firstAttempt
+    }
+
+    internal fun shouldRetryPlaybackResolution(
+        isFailure: Boolean,
+        isGeoRestricted: Boolean,
+        isBotChallenge: Boolean,
+        isLoggedIn: Boolean,
+        guestSessionRotated: Boolean,
+    ): Boolean {
+        if (!isFailure || isGeoRestricted) return false
+        if (isBotChallenge) {
+            // Re-bursting 10+ InnerTube player calls with the exact same flagged account
+            // or unchanged guest visitorData only prolongs YouTube's IP/session lockout.
+            return !isLoggedIn && guestSessionRotated
+        }
+        return true
     }
 
     private fun isMatchingSaavnCandidate(
@@ -1067,6 +1148,9 @@ object YTPlayerUtils {
             if (err is kotlinx.coroutines.CancellationException || err is com.music.innertube.InnerTubeRateLimitException) {
                 throw err
             }
+            if (err is io.ktor.client.plugins.ResponseException && err.response.status.value == 429) {
+                throw com.music.innertube.InnerTubeRateLimitException(5_000L, err)
+            }
             Timber.tag(logTag).w(err, "MAIN_CLIENT (${MAIN_CLIENT.clientName}) request failed; continuing to fallbacks")
         }
         var mainPlayerResponse = mainResult.getOrNull()
@@ -1102,12 +1186,14 @@ object YTPlayerUtils {
         var rejectedUnvalidatedStream = false
         var botChallengeReason: String? = null
         var botChallengeClients = 0
+        var vrBotChallenged = false
         if (mainPlayerResponse != null) {
             val mainReason = mainPlayerResponse.playabilityStatus.reason
             if (mainStatus == "LOGIN_REQUIRED" || BotDetectionMitigator.isBotDetectionError(mainReason)) {
                 botChallengeReason = mainReason?.takeIf { it.isNotBlank() }
                     ?: "Sign in to confirm that you're not a bot"
                 botChallengeClients++
+                if (MAIN_CLIENT.clientName == "ANDROID_VR") vrBotChallenged = true
             }
         }
 
@@ -1150,6 +1236,10 @@ object YTPlayerUtils {
                     Timber.tag(logTag).d("Skipping client ${client.clientName} - requires login but user is not logged in")
                     continue
                 }
+                if (vrBotChallenged && client.clientName == "ANDROID_VR") {
+                    Timber.tag(logTag).d("Skipping redundant ${client.friendlyName ?: client.clientName} after ANDROID_VR bot challenge")
+                    continue
+                }
 
                 // Lazily generate PoToken for fallback web clients if we haven't already
                 if (client.useWebPoTokens && poToken == null && sessionId != null) {
@@ -1172,6 +1262,9 @@ object YTPlayerUtils {
                 fallbackResult.onFailure { err ->
                     if (err is kotlinx.coroutines.CancellationException || err is com.music.innertube.InnerTubeRateLimitException) {
                         throw err
+                    }
+                    if (err is io.ktor.client.plugins.ResponseException && err.response.status.value == 429) {
+                        throw com.music.innertube.InnerTubeRateLimitException(5_000L, err)
                     }
                 }
                 streamPlayerResponse = fallbackResult.getOrNull()
@@ -1298,6 +1391,17 @@ object YTPlayerUtils {
                         }
                     }
                 }
+                if (streamUrl == null && rejectedUnvalidatedStream) {
+                    botChallengeClients++
+                    if (!isLoggedIn && embeddedFallbackIndex >= 0 &&
+                        clientIndex >= embeddedFallbackIndex && botChallengeClients >= 5
+                    ) {
+                        Timber.tag(logTag).w(
+                            "Aborting remaining unauthenticated fallback clients after $botChallengeClients bot/preview challenges"
+                        )
+                        break@clientLoop
+                    }
+                }
             } else {
                 val status = streamPlayerResponse?.playabilityStatus?.status ?: "Unknown"
                 val reason = streamPlayerResponse?.playabilityStatus?.reason ?: "No reason"
@@ -1308,9 +1412,10 @@ object YTPlayerUtils {
                         botChallengeReason = reason.takeIf { it.isNotBlank() && it != "No reason" }
                             ?: "Sign in to confirm that you're not a bot"
                     }
+                    if (client.clientName == "ANDROID_VR") vrBotChallenged = true
                     botChallengeClients++
                     if (!isLoggedIn && embeddedFallbackIndex >= 0 &&
-                        clientIndex >= embeddedFallbackIndex && botChallengeClients >= 6
+                        clientIndex >= embeddedFallbackIndex && botChallengeClients >= 5
                     ) {
                         Timber.tag(logTag).w(
                             "Aborting remaining unauthenticated fallback clients after $botChallengeClients consecutive bot challenges"

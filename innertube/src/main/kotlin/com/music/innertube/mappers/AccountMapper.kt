@@ -17,7 +17,8 @@ import kotlinx.serialization.json.jsonPrimitive
 internal object AccountMapper {
     suspend fun visitorData(innerTube: InnerTube): Result<String> = runCatching {
         val response = innerTube.getSwJsData().bodyAsText()
-        val root = Json.parseToJsonElement(response.substring(5)).jsonArray
+        val jsonPayload = if (response.startsWith(")]}'")) response.substringAfter('\n', response) else response
+        val root = Json.parseToJsonElement(jsonPayload).jsonArray
         val candidates = root[0].jsonArray[2].jsonArray
         val visitorData = candidates.first { value ->
             val candidate = (value as? JsonPrimitive)?.contentOrNull ?: return@first false

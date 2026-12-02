@@ -95,6 +95,7 @@ object PlaybackErrorClassifier {
         var depth = 0
         while (cause != null && depth < 10) {
             if (cause is com.music.innertube.InnerTubeRateLimitException) return true
+            if (cause is io.ktor.client.plugins.ResponseException && cause.response.status.value == 429) return true
             if (com.convx.music.utils.BotDetectionMitigator.isBotDetectionError(cause.message)) return true
             cause = cause.cause
             depth++

@@ -176,18 +176,22 @@ class InnerTube {
         maxAttempts: Int = 3,
         initialDelay: Long = 500L,
         factor: Double = 2.0,
+        retryOn429: Boolean = true,
+        respectRateLimitCooldown: Boolean = true,
         block: suspend () -> T,
     ): T {
         var currentDelay = initialDelay
         var attempt = 0
         while (true) {
-            val cooldownMs = rateLimitUntilMillis.get() - System.currentTimeMillis()
-            if (cooldownMs > RetryPolicy.MAX_INLINE_WAIT_MS) {
-                throw InnerTubeRateLimitException(cooldownMs)
-            }
-            if (cooldownMs > 0) {
-                delay(cooldownMs + 1)
-                continue
+            if (respectRateLimitCooldown) {
+                val cooldownMs = rateLimitUntilMillis.get() - System.currentTimeMillis()
+                if (cooldownMs > RetryPolicy.MAX_INLINE_WAIT_MS) {
+                    throw InnerTubeRateLimitException(cooldownMs)
+                }
+                if (cooldownMs > 0) {
+                    delay(cooldownMs + 1)
+                    continue
+                }
             }
             try {
                 return block()
@@ -203,11 +207,19 @@ class InnerTube {
                 attempt++
                 val retryAfterMs = RetryPolicy.retryAfterMillis(e.response.headers[HttpHeaders.RetryAfter])
                 if (status == 429) {
-                    // All read calls share the cooldown, including when this call has no attempts left.
+                    // Cap the shared cooldown so a long server Retry-After does not wedge the
+                    // whole app for 10+ minutes while still signaling InnerTubeRateLimitException.
                     val now = System.currentTimeMillis()
                     val waitMs = (retryAfterMs ?: 5_000L).coerceAtMost(Long.MAX_VALUE - now)
-                    val until = now + waitMs
+                    val cappedCooldownMs = waitMs.coerceAtMost(MAX_GLOBAL_RATE_LIMIT_COOLDOWN_MS)
+                    val until = now + cappedCooldownMs
                     rateLimitUntilMillis.updateAndGet { old -> maxOf(old, until) }
+                    if (!retryOn429 ||
+                        (retryAfterMs != null && retryAfterMs > RetryPolicy.MAX_INLINE_WAIT_MS) ||
+                        attempt >= maxAttempts
+                    ) {
+                        throw InnerTubeRateLimitException(waitMs, e)
+                    }
                 }
                 if ((status != 429 && status !in 500..599) || attempt >= maxAttempts) throw e
                 if (retryAfterMs != null && retryAfterMs > RetryPolicy.MAX_INLINE_WAIT_MS) throw e
@@ -215,6 +227,10 @@ class InnerTube {
                 currentDelay = (currentDelay * factor).toLong()
             }
         }
+    }
+
+    private companion object {
+        const val MAX_GLOBAL_RATE_LIMIT_COOLDOWN_MS = 30_000L
     }
 
     suspend fun search(
@@ -247,7 +263,7 @@ class InnerTube {
         playlistId: String?,
         signatureTimestamp: Int?,
         poToken: String? = null,
-    ) = withRetry {
+    ) = withRetry(retryOn429 = false) {
         httpClient.post("player") {
             ytClient(client, setLogin = true)
             // Keep playback startup from waiting for the shared 60-second timeout.
@@ -417,7 +433,11 @@ class InnerTube {
         }
     }
 
-    suspend fun getSwJsData() = withRetry {
+    suspend fun getSwJsData() = withRetry(
+        maxAttempts = 2,
+        retryOn429 = false,
+        respectRateLimitCooldown = false,
+    ) {
         httpClient.get("https://music.youtube.com/sw.js_data") {
             userAgent(YouTubeClient.USER_AGENT_WEB)
             header(HttpHeaders.CacheControl, "no-cache")

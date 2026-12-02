@@ -253,6 +253,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -3025,7 +3026,8 @@ class MusicService :
         watchdogRecoveryCount = 0
         watchdogCooldownUntil = 0L
         resetWatchdogProgress()
-        streamResolver.prefetchUpcoming()
+        // Wait until STATE_READY before prefetching upcoming tracks so a bot-challenged
+        // or failing track does not simultaneously trigger background stream resolutions.
 
         playerStallWatchdogs[player]?.let { watchdog ->
             watchdog.armed = mediaItem?.mediaId?.let { losslessStreamMediaIds.contains(it) } == true
@@ -3313,6 +3315,7 @@ class MusicService :
                 errorRecovery.resetRetryCount(mediaId)
                 Timber.tag(TAG).d("Playback successful for $mediaId, reset retry count")
             }
+            streamResolver.prefetchUpcoming()
 
             // Bit Perfect: re-request the hardware mixer for every track, since a
             // sample-rate change needs a fresh negotiation with AudioFlinger.
@@ -3706,6 +3709,14 @@ class MusicService :
         ) {
             Timber.tag(TAG).d("IO error detected (${error.errorCode}), attempting recovery")
             errorRecovery.handleGenericIOError(mediaId)
+            return
+        }
+
+        if (PlaybackErrorClassifier.hasRemoteResolutionFailure(error) &&
+            com.convx.music.utils.BotDetectionMitigator.isRecentlyChallenged()
+        ) {
+            Timber.tag(TAG).w("Remote resolution failed during active bot-challenge backoff; stopping playback")
+            errorRecovery.stopOnError()
             return
         }
 
@@ -4112,6 +4123,8 @@ class MusicService :
         }
 
         private val hlsStreamKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        private val inFlightResolutions =
+            java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<ResolvedStream>>()
 
         /** First later queue item playable with no network: a finished download, or a fully cached stream. */
         fun nextOfflinePlayableIndex(): Int? {
@@ -4126,8 +4139,64 @@ class MusicService :
             return null
         }
 
-        /** Resolves a playback URL and updates format, cache, and database state. */
+        /** Resolves a playback URL and updates format, cache, and database state (single-flight per cache key). */
         private suspend fun fetchResolvedStream(mediaId: String, effKey: String): ResolvedStream {
+            val bypass = bypassCacheForQualityChange.contains(mediaId)
+            if (!bypass) {
+                inFlightResolutions[effKey]?.let { existing ->
+                    try {
+                        return existing.await()
+                    } catch (aborted: java.io.IOException) {
+                        if (aborted.message != "Resolution aborted") throw aborted
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    }
+                }
+            }
+
+            val deferred = kotlinx.coroutines.CompletableDeferred<ResolvedStream>()
+            val active = if (!bypass) {
+                inFlightResolutions.putIfAbsent(effKey, deferred) ?: deferred
+            } else {
+                inFlightResolutions[effKey] = deferred
+                deferred
+            }
+            if (active !== deferred) {
+                try {
+                    return active.await()
+                } catch (aborted: java.io.IOException) {
+                    if (aborted.message != "Resolution aborted") throw aborted
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    return resolveAndPublishStream(mediaId, effKey, null)
+                }
+            }
+            return resolveAndPublishStream(mediaId, effKey, deferred)
+        }
+
+        private suspend fun resolveAndPublishStream(
+            mediaId: String,
+            effKey: String,
+            deferred: kotlinx.coroutines.CompletableDeferred<ResolvedStream>?,
+        ): ResolvedStream {
+            val resolved = try {
+                resolveUncachedStream(mediaId, effKey)
+            } catch (t: Throwable) {
+                if (deferred != null) {
+                    inFlightResolutions.remove(effKey, deferred)
+                    val propagated = if (t is kotlinx.coroutines.CancellationException) {
+                        java.io.IOException("Resolution aborted", t)
+                    } else t
+                    deferred.completeExceptionally(propagated)
+                }
+                throw t
+            }
+            if (deferred != null) {
+                inFlightResolutions.remove(effKey, deferred)
+                deferred.complete(resolved)
+            }
+            return resolved
+        }
+
+        private suspend fun resolveUncachedStream(mediaId: String, effKey: String): ResolvedStream {
             Timber.tag("MusicService").i("FETCHING STREAM: $mediaId | quality=$audioQuality")
             // Fail immediately offline; stream resolution requires a network connection.
             if (connectivityManager.activeNetwork == null) {
@@ -4255,11 +4324,13 @@ class MusicService :
             }
         }
 
-        /** Pre-resolves the current and next queue items (player order). */
+        /** Pre-resolves the upcoming queue item (and current item when idle) unless bot-challenged. */
         fun prefetchUpcoming() {
             if (player.mediaItemCount == 0) return
+            if (com.convx.music.utils.BotDetectionMitigator.isRecentlyChallenged()) return
             val index = player.currentMediaItemIndex.coerceAtLeast(0)
-            for (i in index..minOf(index + 1, player.mediaItemCount - 1)) {
+            val startOffset = if (player.playbackState == Player.STATE_IDLE) 0 else 1
+            for (i in (index + startOffset)..minOf(index + 1, player.mediaItemCount - 1)) {
                 runCatching { player.getMediaItemAt(i).mediaId }
                     .getOrNull()?.takeIf { it.isNotEmpty() }?.let(::prefetchStreamUrl)
             }

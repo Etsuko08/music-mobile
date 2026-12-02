@@ -67,7 +67,7 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
             // end of the file and the CDN answers 416. That is a normal end of
             // track, not a playback failure: report an empty resource.
             if (error.responseCode == 416 && position > 0L) {
-                val trueTotal = probeTotalLength()
+                val trueTotal = parseProbeTotalLength(error.responseCode, error.headerFields) ?: probeTotalLength()
                 if (trueTotal != null && position >= trueTotal) {
                     remaining = 0L
                     return 0L
@@ -138,9 +138,9 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
                     }
                     if (error.responseCode == 416 && position > startPosition) {
                         // Without a reliable total we cannot prove this is EOF.
-                        // Ask the server for the real length before deciding, so
-                        // a bogus range total cannot cut a song short.
-                        val trueTotal = probeTotalLength()
+                        // Check the 416 Content-Range header first, then ask the server
+                        // for byte 0 before deciding, so a bogus total cannot cut a song short.
+                        val trueTotal = parseProbeTotalLength(error.responseCode, error.headerFields) ?: probeTotalLength()
                         if (trueTotal != null && position >= trueTotal) {
                             return C.RESULT_END_OF_INPUT
                         }

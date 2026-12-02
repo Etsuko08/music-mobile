@@ -70,5 +70,11 @@ class PlaybackErrorClassifierTest {
         )
         assertEquals(PlaybackErrorType.BotDetection, PlaybackErrorClassifier.classify(rateLimited, isNetworkConnected = true))
         assertFalse(PlaybackErrorClassifier.hasRemoteResolutionFailure(errorOf(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, cause = IOException("timeout"))))
+
+        val loginRequired = errorOf(
+            PlaybackException.ERROR_CODE_REMOTE_ERROR,
+            message = "LOGIN_REQUIRED",
+        )
+        assertEquals(PlaybackErrorType.BotDetection, PlaybackErrorClassifier.classify(loginRequired, isNetworkConnected = true))
     }
 }

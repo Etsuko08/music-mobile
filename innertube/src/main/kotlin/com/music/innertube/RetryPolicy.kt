@@ -22,5 +22,7 @@ internal object RetryPolicy {
 }
 
 /** The server's cooldown is still active; callers should wait before requesting again. */
-class InnerTubeRateLimitException(val retryAfterMillis: Long) :
-    Exception("YouTube rate limit active; retry after $retryAfterMillis ms")
+class InnerTubeRateLimitException(
+    val retryAfterMillis: Long,
+    cause: Throwable? = null,
+) : Exception("YouTube rate limit active; retry after $retryAfterMillis ms", cause)

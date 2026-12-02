@@ -255,12 +255,14 @@ internal fun createVideoLoadControl(): DefaultLoadControl =
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
+private val sharedCanvasOkHttpClient: OkHttpClient by lazy { buildCanvasOkHttpClient() }
+
 /** Canvas loops and Video Mode streams share client headers, chunked googlevideo transport, and LRU caching. */
 @Composable
 internal fun rememberCanvasMediaSourceFactory(): DefaultMediaSourceFactory {
     val context = LocalContext.current
     val downloadUtil = LocalDownloadUtil.current.get()
-    val okHttpClient = remember { buildCanvasOkHttpClient() }
+    val okHttpClient = remember { sharedCanvasOkHttpClient }
     return remember(okHttpClient, downloadUtil) {
         val upstreamFactory = DefaultDataSource.Factory(
             context,
