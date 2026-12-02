@@ -959,7 +959,7 @@ fun BottomSheetPlayer(
                     .fillMaxSize()
                     // Isolate this layer so sibling updates do not recapture the whole background.
                     .graphicsLayer()
-                    .layerBackdrop(playerBackdrop, frozen = state.backdropFrozen || videoModeActive)
+                    .layerBackdrop(playerBackdrop, frozen = { state.backdropFrozen() || videoModeActive })
                     .graphicsLayer()
                     .then(
                         if (glassActive) {
