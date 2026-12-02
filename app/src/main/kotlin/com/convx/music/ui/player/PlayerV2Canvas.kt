@@ -249,9 +249,9 @@ class CanvasVideoController internal constructor(
         fadeInJob?.cancel()
         fadeInJob = scope.launch { fade.animateTo(1f, tween(VIDEO_FADE_IN_MS, easing = SeamlessEasing)) }
         val id = loadingMediaId ?: return
-        if (loadingVideoStream != null) {
-            if (liveSampleJob?.isActive != true) liveSampleJob = scope.launch { sampleLiveCanvasVideoLook(id) { boundTexture } }
-        } else {
+        // Skip continuous live GPU frame sampling during YouTube Video Mode so hardware video
+        // decoding does not compete with Main-thread TextureView readbacks and backdrop re-blurs.
+        if (loadingVideoStream == null) {
             scope.launch { sampleCanvasVideoLook(id) { boundTexture } }
         }
     }

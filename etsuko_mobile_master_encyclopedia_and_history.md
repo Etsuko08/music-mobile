@@ -1,9 +1,9 @@
-# Etsuko Mobile — Master Development Chronicle & Architecture Encyclopedia (v1.0.0 – v1.8.4)
+# Etsuko Mobile — Master Development Chronicle & Architecture Encyclopedia (v1.0.0 – v1.8.5)
 
 > [!IMPORTANT]
 > **MANDATORY DIRECTIVE FOR ALL FUTURE SESSIONS:**  
 > Before modifying, compiling, or refactoring ANY code in this repository, **YOU MUST READ THIS ENTIRE DOCUMENT FIRST**.  
-> This file records every user order, bug encounter, architectural failure, technical root cause, and permanent solution from `v1.0.0` through `v1.8.4`.
+> This file records every user order, bug encounter, architectural failure, technical root cause, and permanent solution from `v1.0.0` through `v1.8.5`.
 
 ---
 
@@ -420,3 +420,49 @@ version.properties                       <-- VERSION_MAJOR=1, MINOR=8, PATCH=4
 - `ChunkedDataSource` reconnect logic untouched
 - Local-file playback: tap still queues list (never radio), Play/Shuffle still queues full list
 - `RememberShuffleAndRepeatKey` respected on both player init and pref collect
+
+---
+
+## 9. Version `v1.8.5` Overhaul — Playback Stability (Oppo/Vivo/Realme, AUTO & HIGH), Smooth Video Mode, Crisp Top Picks Artwork
+
+### Problem Summary (Reported After `v1.8.4`)
+1. **Cross-device 5–60s stops (Oppo, Vivo, Realme — Screen ON, Guest Mode):** Songs stopped seconds into playback or failed >50% seeks even when `AudioQuality.HIGH` or guest session was active.
+2. **`AUTO` vs `HIGH` audio quality bugs:**
+   - `AUTO` stopped near the end of tracks on mobile data.
+   - Switching to `HIGH` played better but stalled mid-song for seconds, reloaded, and resumed.
+3. **Video Mode laggy / stuttery:** Toggling Video Mode dropped frames and restarted standard audio unnecessarily.
+4. **Top Picks cards pixelated:** Home "Top Picks" hero cards (`FigmaTopPickCard`) decoded small unresized YouTube/Google artwork onto `242.dp` tiles.
+
+### Technical Root Causes & Fixes (`v1.8.5`)
+
+#### A. `YTPlayerUtils.kt` & `BotDetectionMitigator.kt` — Guest Playback & Preview Stream Filtering
+- **Root Cause 1 (Rejected URL Leak):** Inside `resolvePlaybackData()`'s per-client format loop, `format` and `streamUrl` were mutated *before* `validateStatus(...)` ran. When the final active client (`WEB` in guest mode, since `WEB_CREATOR` requires login) produced preview-capped 1 MiB URLs that failed validation, `streamUrl` remained non-null after the loop exited — bypassing `if (rejectedUnvalidatedStream && streamUrl == null)` and handing the broken preview URL to ExoPlayer! Fixed by staging candidate results in loop-local variables until validation passes, checking preview-rejection before falling through to non-OK playability errors, and capping per-client probing to top 3 candidates.
+- **Root Cause 2 (Header Mismatch & WebView Hangs):** `probeStreamRange()` and `MusicService`'s streaming `OkHttpClient` did not send consistent client headers matching the signed `c=` URL parameter (sending `USER_AGENT_WEB`+`Origin`+`Referer` for `IOS`/`ANDROID_VR` probes and empty `OkHttp` UA on `MusicService` chunks). Added shared `YTPlayerUtils.buildGooglevideoHeaders()` applied consistently in both `probeStreamRange()`, `probeVideoUrl()`, and `MusicService.AudioSourceBuilder.youtubeUpstreamFactory()`. Bounded `PoTokenGenerator` and `EjsNTransformSolver` calls with an 8s timeout (`WEBVIEW_HELPER_TIMEOUT_MS`).
+- **Root Cause 3 (Guest Rotation Blocked):** `BotDetectionMitigator.notifyPlaybackFailure()` had an extra `|| !isBotDetectionError(errorMessage)` guard that returned `false` on generic/non-English guest failures (and failed `BotDetectionMitigatorTest`). Restored `!isGeoError(errorMessage)` for guest failures and avoided starting the 5-minute cooldown when `visitorData` refresh fails.
+
+#### B. `AudioFormatCandidates.kt` — `AUTO` Reliability Floor
+- **Root Cause:** On metered mobile data (`metered = true`), `AudioFormatCandidates` reversed bitrate sorting via `weightedBitrate * -1`, picking ultra-low `< 64 kbps` / `< 1 MiB` formats (`itag 599/600/249`) that trigger YouTube edge cutoffs.
+- **Fix:** Added an `AUTO` mobile-data reliability floor targeting ~128 kbps hardware-decoded AAC (`>= 96 kbps`, excluding `< 64 kbps` and non-short `< 1 MiB` formats) unless Data Saver is explicitly ON (`dataSaverEnabled = true` passed from `YTPlayerUtils` or `AudioQuality.LOW`). Kept `AudioQuality.HIGH` default everywhere.
+
+#### C. `ChunkedDataSource.kt` & `MusicService.kt` — `HIGH` Mid-Track Reloads, >10 MiB Truncation & End-of-Track Recovery
+- **Root Cause 1 (10 MiB Partial-Cache Truncation):** `createDataSourceFactory()` returned `.subrange(0, cachedSpan)` (bounded by `CHUNK_LENGTH = 10 MiB`) even when a stream > 10 MiB was only partially cached, and `ResolvingMediaSource` skipped URL resolution whenever 10 MiB was cached (`playerCache.isCached(key, 0, CHUNK_LENGTH)`). Media3 `ProgressiveMediaPeriod` treated `DataSpec(length = 10 MiB)` hitting 10 MiB as genuine `RESULT_END_OF_INPUT`. Fixed by using `isCachedToEnd(...)` for cache-only fast paths and returning uncapped `spec.withUri(resolved.uri)` whenever network continuation is needed (`CacheDataSource` still serves all cached prefix spans first without re-downloading).
+- **Root Cause 2 (Aggressive Cache Wipe & Retry Double-Counting):** `MusicService.onPlayerError()` wiped all `playerCache` + `songUrlCache` unconditionally before classifying errors, forcing `HIGH` tracks to pause for seconds and reload from scratch on transient IO hiccups. Also `handleExpiredUrlError()` double-incremented `retryCount` and only removed raw `mediaId` from `songUrlCache`. Preserved `playerCache` across first transient IO/network/renderer glitches (`clearResolvedUrls()` only on first attempt; `clearCaches = true` + hardware AAC escalation on repeated retries), aligned OkHttp streaming timeouts (`readTimeout = 30s`, `ConnectionPool(16, 5m)`), raised `ChunkedDataSource.CHUNK_BYTES` to `1 MiB` with 150ms progressive backoff retries (failing fast on 401/403/404/410), and raised `MAX_RETRY_PER_SONG = 4`.
+- **Root Cause 3 (Final-25% End Cutoff Blindness):** Premature end detection used `minOf(duration - 20_000L, duration * 3 / 4)`, ignoring all cuts in the last quarter of a track. Extracted `isPrematureTrackEnd()` with an 8s tolerance (`PREMATURE_END_MIN_REMAINING_MS = 8_000L`) and removed the `duration * 3 / 4` cutoff.
+
+#### D. Smooth Video Mode (`YTPlayerUtils.kt`, `PlayerV2Canvas.kt`, `Player.kt`, `Player_v2.kt`, `MeshGradientBackground.kt`, `MusicService.kt`)
+- Strictly capped `YTPlayerUtils.selectVideoFormats()` to smooth hardware **H.264 (`avc1`) <= 720p, <= 30fps** (fixing the stale `<= 1080` cap).
+- Disabled continuous 1.2s Main-thread `TextureView.getBitmap` sampling (`sampleLiveCanvasVideoLook`) during YouTube Video Mode (`PlayerV2Canvas.kt`), froze/paused backdrop blurs & background animations (`GLASS`, `GLOW_ANIMATED`, `LIVE_MESH`, `FLUID_MESH`, Classic Hero canvas video) while Video Mode is active (`Player.kt`, `Player_v2.kt`, `MeshGradientBackground.kt`).
+- Added `alternateAudioMediaIds` (`Tidal`/`Spine`/`Saavn`) + `shouldRestartAudioForVideoToggle()` so toggling Video Mode on/off **never restarts or clears cache** for standard YouTube audio.
+
+#### E. Crisp Top Picks Artwork Only (`HomeFigmaContent.kt`, `YouTubeUtils.kt`)
+- Added `resizeTopPickArtworkUrl()` upgrading `i.ytimg.com` (`vi`/`vi_webp`, stripping `?sqp=` pins so `ArtworkQualityInterceptor` steps down cleanly from `maxresdefault.jpg`), `googleusercontent.com` (`=w` / `=s`), `ggpht.com`, and `mzstatic.com`.
+- Scoped `highResolutionArtwork = (key == "top_picks")` strictly to Home Top Picks (`FigmaTopPickCard`) with `CoilSize(decodePx, decodePx)` (`maxOf(thumbnailPx(242.dp), 720)`) while keeping all other Home cards at their existing image sizes and data usage.
+
+#### F. CI Unit Test Gate & Version Bump
+- Added `./gradlew :innertube:testDebugUnitTest :app:testArm64GmsDebugUnitTest` to `.github/workflows/build.yml` before `assembleArm64GmsRelease`.
+- Bumped `version.properties` to `1.8.5` (`versionCode 10805`).
+- Added/updated unit tests: `AudioFormatCandidatesTest`, `ThumbnailResizeTest`, `PlaybackRecoveryAndVideoPolicyTest`, `YTPlayerUtilsPolicyTest`, and verified `BotDetectionMitigatorTest`.
+
+### Commit & Verification Branch
+- **Branch:** `fix/v1.8.5-playback-video-toppicks`
+- **Version:** `v1.8.5` (`VERSION_PATCH=5`)

@@ -643,8 +643,10 @@ private fun PlayerV2Content(
     val referenceBackground = playerBackground == PlayerBackgroundStyle.APPLE_MUSIC ||
         playerBackground == PlayerBackgroundStyle.GRADIENT
     val referenceGradient by rememberNowPlayingGradient(
-        artworkMetadata?.thumbnailUrl?.takeIf { referenceBackground }, isHeroLook,
-        CanvasVideoLooks.forMedia(artworkMetadata?.id).takeIf { videoActive && referenceBackground },
+        artworkMetadata?.thumbnailUrl?.takeIf { referenceBackground },
+        isHeroLook,
+        // Pause live video color churn while YouTube Video Mode is actively playing.
+        if (videoActive) null else CanvasVideoLooks.forMedia(artworkMetadata?.id).takeIf { referenceBackground },
     )
     // Avoid color dodge on nearly black artwork, where it produces no visible contrast.
     // Chrome stays on while the gradient is still loading; waiting for it dropped the seek bar to plain

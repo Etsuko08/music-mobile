@@ -28,6 +28,7 @@ import com.music.innertube.models.YouTubeClient.Companion.WEB_CREATOR
 import com.music.innertube.models.YouTubeClient.Companion.WEB_REMIX
 import com.music.innertube.models.response.PlayerResponse
 import com.convx.music.constants.AudioQuality
+import com.convx.music.constants.DataSaverEnabledKey
 import com.convx.music.constants.EnableSaavnStreamingKey
 import com.convx.music.constants.ForceSelectedQualityKey
 import com.convx.music.constants.SaavnFallbackToYouTubeKey
@@ -193,19 +194,17 @@ object YTPlayerUtils {
                 // A live stream reports 0 seconds and has no finite, seekable
                 // file for this player.
                 if (response.videoDetails?.lengthSeconds?.toIntOrNull() == 0) continue
-                val candidates = (response.streamingData?.adaptiveFormats.orEmpty() + response.streamingData?.formats.orEmpty())
-                    .filter { it.width != null && it.height != null && it.mimeType.startsWith("video/") }
-                    .filter { isSupportedVideoMime(it.mimeType) }
-                    .sortedWith(compareByDescending<PlayerResponse.StreamingData.Format> { it.mimeType.contains("avc1") }
-                        .thenByDescending { (it.height ?: 0) <= 1080 }
-                        .thenByDescending { (it.fps ?: 30) <= 30 }
-                        .thenByDescending { it.height ?: 0 }.thenBy { it.bitrate })
+                val candidates = selectVideoFormats(
+                    response.streamingData?.adaptiveFormats.orEmpty() + response.streamingData?.formats.orEmpty()
+                )
                 for (format in candidates.take(4)) {
                     // Never use findUrlOrNull's audio-only fallback for a video surface.
                     val rawUrl = format.url ?: (format.signatureCipher ?: format.cipher)?.let {
                         CipherDeobfuscator.deobfuscateStreamUrl(it, videoId)
                     } ?: continue
-                    val url = EjsNTransformSolver.transformNParamInUrl(rawUrl)
+                    val url = kotlinx.coroutines.withTimeoutOrNull(WEBVIEW_HELPER_TIMEOUT_MS) {
+                        EjsNTransformSolver.transformNParamInUrl(rawUrl)
+                    } ?: rawUrl
                     val length = probeVideoUrl(url, client.userAgent, format.mimeType) ?: continue
                     Timber.tag("VideoStream").d("Playable video: %s, %sp", client.clientName, format.height)
                     val stream = VideoStream(videoId, url,
@@ -229,17 +228,98 @@ object YTPlayerUtils {
     }
 
     /**
+     * Selects smooth Video Mode streams: prefers hardware-decoded H.264 (`avc1`)
+     * capped at 720p (`<= 30fps`) so video playback stays fluid without starving
+     * weak SoC decoders or exceeding single hardware video slots.
+     */
+    internal fun selectVideoFormats(
+        formats: List<PlayerResponse.StreamingData.Format>,
+    ): List<PlayerResponse.StreamingData.Format> {
+        val supported = formats
+            .filter { it.width != null && it.height != null && it.mimeType.startsWith("video/") }
+            .filter { isSupportedVideoMime(it.mimeType) }
+        val capped = supported.filter { (it.height ?: 0) <= VIDEO_MAX_HEIGHT_PX }.ifEmpty { supported }
+        return capped.sortedWith(
+            compareByDescending<PlayerResponse.StreamingData.Format> {
+                it.mimeType.contains("avc1", ignoreCase = true)
+            }
+                .thenByDescending { (it.height ?: 0) <= VIDEO_MAX_HEIGHT_PX }
+                .thenByDescending { (it.fps ?: VIDEO_MAX_FPS) <= VIDEO_MAX_FPS }
+                .thenByDescending { (it.height ?: 0).coerceAtMost(VIDEO_MAX_HEIGHT_PX) }
+                .thenBy { it.bitrate },
+        )
+    }
+
+    /**
+     * Returns HTTP headers appropriate for the client identity baked into [url]'s
+     * `c=` query parameter so googlevideo probes and ExoPlayer range requests stay
+     * consistent across native mobile and web YouTube clients.
+     */
+    internal fun buildGooglevideoHeaders(
+        url: String,
+        fallbackUserAgent: String? = null,
+    ): Map<String, String> {
+        val clientParam = Regex("[?&]c=([^&]+)", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.get(1)?.uppercase(java.util.Locale.ROOT)
+        val headers = linkedMapOf<String, String>()
+        when {
+            clientParam == null -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.USER_AGENT_WEB
+            }
+            clientParam.startsWith("WEB") -> {
+                headers["User-Agent"] = YouTubeClient.USER_AGENT_WEB
+                headers["Origin"] = YouTubeClient.ORIGIN_YOUTUBE_MUSIC
+                headers["Referer"] = YouTubeClient.REFERER_YOUTUBE_MUSIC
+            }
+            clientParam.startsWith("TVHTML5_SIMPLY_EMBEDDED") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.TVHTML5_SIMPLY_EMBEDDED_PLAYER.userAgent
+            }
+            clientParam.startsWith("TVHTML5") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.TVHTML5.userAgent
+            }
+            clientParam.startsWith("VISIONOS") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.VISIONOS.userAgent
+            }
+            clientParam.startsWith("IOS") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.IOS.userAgent
+            }
+            clientParam.startsWith("ANDROID_VR") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.ANDROID_VR_1_43_32.userAgent
+            }
+            clientParam.startsWith("ANDROID_CREATOR") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.ANDROID_CREATOR.userAgent
+            }
+            clientParam.startsWith("ANDROID_MUSIC") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.ANDROID_MUSIC.userAgent
+            }
+            clientParam.startsWith("ANDROID") -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.MOBILE.userAgent
+            }
+            else -> {
+                headers["User-Agent"] = fallbackUserAgent ?: YouTubeClient.USER_AGENT_WEB
+            }
+        }
+        return headers
+    }
+
+    private const val VIDEO_MAX_HEIGHT_PX = 720
+    private const val VIDEO_MAX_FPS = 30
+    private const val WEBVIEW_HELPER_TIMEOUT_MS = 8_000L
+
+    /**
      * Confirms that [url] actually serves a playable container starting at byte
      * zero. Only a small prefix is read, so a huge body can never OOM the app.
      * Accepts 200 as well as 206 because some CDN edges ignore Range.
      */
     private fun probeVideoUrl(url: String, userAgent: String, mimeType: String): Long? {
-        val request = okhttp3.Request.Builder()
+        val requestBuilder = okhttp3.Request.Builder()
             .url(url)
-            .header("User-Agent", userAgent)
             .header("Accept", "*/*")
             .header("Range", "bytes=0-$VIDEO_PROBE_BYTES")
-            .build()
+        buildGooglevideoHeaders(url, userAgent).forEach { (name, value) ->
+            requestBuilder.header(name, value)
+        }
+        val request = requestBuilder.build()
         return try {
             httpClient.newCall(request).execute().use { result ->
                 if (result.code != 200 && result.code != 206) return@use null
@@ -719,7 +799,15 @@ object YTPlayerUtils {
             }
         }
 
-        val firstAttempt = resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager, preferAac)
+        val dataSaverEnabled = context?.dataStore?.get(DataSaverEnabledKey, false) ?: false
+        val firstAttempt = resolvePlaybackData(
+            videoId = videoId,
+            playlistId = playlistId,
+            audioQuality = audioQuality,
+            connectivityManager = connectivityManager,
+            preferAac = preferAac,
+            dataSaverEnabled = dataSaverEnabled,
+        )
 
         // A geo-restricted video fails the same way on a retry — rotating a
         // guest session or re-attempting as-is can't fix a region block, so
@@ -737,7 +825,14 @@ object YTPlayerUtils {
                 )) {
                 BotDetectionMitigator.rotateGuestSession()
             }
-            val retryResult = resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager, preferAac)
+            val retryResult = resolvePlaybackData(
+                videoId = videoId,
+                playlistId = playlistId,
+                audioQuality = audioQuality,
+                connectivityManager = connectivityManager,
+                preferAac = preferAac,
+                dataSaverEnabled = dataSaverEnabled,
+            )
             return retryResult
         }
 
@@ -820,6 +915,7 @@ object YTPlayerUtils {
         audioQuality: AudioQuality,
         connectivityManager: ConnectivityManager,
         preferAac: Boolean = false,
+        dataSaverEnabled: Boolean = false,
     ): Result<PlaybackData> = runCatching {
         Timber.tag(logTag).d("Fetching player response for videoId: $videoId, playlistId: $playlistId")
         PlaybackLogManager.log(PlaybackLogLevel.INFO, "Resolving playback data", "Video: $videoId")
@@ -846,7 +942,9 @@ object YTPlayerUtils {
         if (MAIN_CLIENT.useWebPoTokens && sessionId != null) {
             Timber.tag(logTag).d("Generating PoToken for MAIN_CLIENT with sessionId")
             try {
-                poToken = poTokenGenerator.getWebClientPoTokenSuspend(videoId, sessionId)
+                poToken = withTimeoutOrNull(WEBVIEW_HELPER_TIMEOUT_MS) {
+                    poTokenGenerator.getWebClientPoTokenSuspend(videoId, sessionId)
+                }
                 if (poToken != null) {
                     Timber.tag(logTag).d("PoToken generated successfully")
                 }
@@ -864,7 +962,9 @@ object YTPlayerUtils {
                 val metaSessionId = YouTube.dataSyncId
                 if (METADATA_CLIENT.useWebPoTokens && metaSessionId != null) {
                     try {
-                        metaPoToken = poTokenGenerator.getWebClientPoTokenSuspend(videoId, metaSessionId)
+                        metaPoToken = withTimeoutOrNull(WEBVIEW_HELPER_TIMEOUT_MS) {
+                            poTokenGenerator.getWebClientPoTokenSuspend(videoId, metaSessionId)
+                        }
                     } catch (e: Exception) {
                         Timber.tag(logTag).e(e, "Metadata PoToken generation failed")
                     }
@@ -956,7 +1056,9 @@ object YTPlayerUtils {
                 if (client.useWebPoTokens && poToken == null && sessionId != null) {
                     Timber.tag(logTag).d("Lazily generating PoToken for fallback web client: ${client.clientName}")
                     try {
-                        poToken = poTokenGenerator.getWebClientPoTokenSuspend(videoId, sessionId)
+                        poToken = withTimeoutOrNull(WEBVIEW_HELPER_TIMEOUT_MS) {
+                            poTokenGenerator.getWebClientPoTokenSuspend(videoId, sessionId)
+                        }
                     } catch (e: Exception) {
                         Timber.tag(logTag).e(e, "Lazy PoToken generation failed")
                     }
@@ -989,95 +1091,108 @@ object YTPlayerUtils {
                     audioQuality,
                     connectivityManager.isActiveNetworkMetered,
                     preferAac,
+                    dataSaverEnabled,
                 )
-                for (candidate in candidates) {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    format = candidate
-                    streamUrl = findUrlOrNull(candidate, videoId, responseToUse, skipNewPipe = wasOriginallyAgeRestricted)
-                    if (streamUrl == null) continue
-
                 val currentClient = if (clientIndex == -1) {
                     usedAgeRestrictedClient ?: MAIN_CLIENT
                 } else {
                     STREAM_FALLBACK_CLIENTS[clientIndex]
                 }
+                val isPrivatelyOwnedTrack =
+                    streamPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
 
-                val isPrivatelyOwnedTrack = streamPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
+                for (candidate in candidates.take(3)) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    var candidateUrl = findUrlOrNull(
+                        candidate,
+                        videoId,
+                        responseToUse,
+                        skipNewPipe = wasOriginallyAgeRestricted,
+                    ) ?: continue
 
-                // Apply n-transform FIRST for web clients (main branch order - critical!)
-                if (currentClient.useWebPoTokens) {
-                    try {
-                        Timber.tag(logTag).d("Applying n-transform to stream URL for ${currentClient.clientName}")
-                        val transformed = EjsNTransformSolver.transformNParamInUrl(streamUrl)
-                        if (transformed != streamUrl) {
-                            streamUrl = transformed
-                            Timber.tag(logTag).d("N-transform applied successfully")
-                        }
-                    } catch (e: Exception) {
-                        Timber.tag(logTag).e(e, "N-transform failed: ${e.message}")
-                    }
-                }
-
-                // Apply PoToken SECOND (after n-transform - main branch order)
-                // PoToken is base64; URL-encoding it breaks validation.
-                if (currentClient.useWebPoTokens && poToken?.streamingDataPoToken != null) {
-                    Timber.tag(logTag).d("Appending pot= parameter to stream URL")
-                    val separator = if ("?" in streamUrl) "&" else "?"
-                    streamUrl = "${streamUrl}${separator}pot=${poToken.streamingDataPoToken}"
-                }
-
-                streamExpiresInSeconds = streamPlayerResponse.streamingData?.expiresInSeconds
-                if (streamExpiresInSeconds == null) {
-                    // Keep a resolved stream if the response omits its expiry.
-                    streamExpiresInSeconds = DEFAULT_STREAM_EXPIRY_SECONDS
-                }
-
-                Timber.tag(logTag).d("Stream expires in: $streamExpiresInSeconds seconds")
-
-                val urlHost = try { java.net.URL(streamUrl).host } catch (e: Exception) { "unknown" }
-                Timber.tag(logTag).d("Stream URL host: $urlHost, pot length: ${poToken?.streamingDataPoToken?.length ?: 0}")
-
-                if (clientIndex == STREAM_FALLBACK_CLIENTS.size - 1 || isPrivatelyOwnedTrack) {
-                    if (isPrivatelyOwnedTrack) {
-                        Timber.tag(logTag).d("Skipping validation for privately owned track: ${currentClient.clientName}")
-                    } else {
-                        Timber.tag(logTag).d("Using last fallback client without validation: ${STREAM_FALLBACK_CLIENTS[clientIndex].clientName}")
-                    }
-                    Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId, private=$isPrivatelyOwnedTrack")
-                    break@clientLoop
-                }
-
-                if (validateStatus(streamUrl, format?.contentLength)) {
-                    Timber.tag(logTag).d("Stream validated successfully with client: ${currentClient.clientName}")
-                    PlaybackLogManager.log(PlaybackLogLevel.INFO, "Stream validated", currentClient.clientName)
-                    Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId")
-                    break@clientLoop
-                } else {
-                    rejectedUnvalidatedStream = true
-                    Timber.tag(logTag).d("Stream validation failed for client: ${currentClient.clientName}")
-
-                    // For web clients: try alternate n-transform and re-validate (Zemer approach)
+                    // Apply n-transform FIRST for web clients (main branch order - critical!)
                     if (currentClient.useWebPoTokens) {
-                        var nTransformWorked = false
-
                         try {
-                            val nTransformed = CipherDeobfuscator.transformNParamInUrl(streamUrl)
-                            if (nTransformed != streamUrl) {
-                                Timber.tag(logTag).d("CipherDeobfuscator n-transform applied, re-validating...")
-                                if (validateStatus(nTransformed, format?.contentLength)) {
-                                    Timber.tag(logTag).d("N-transformed URL VALIDATED OK!")
-                                    streamUrl = nTransformed
-                                    nTransformWorked = true
-                                    Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId (cipher n-transform)")
-                                }
+                            Timber.tag(logTag).d("Applying n-transform to stream URL for ${currentClient.clientName}")
+                            val transformed = withTimeoutOrNull(WEBVIEW_HELPER_TIMEOUT_MS) {
+                                EjsNTransformSolver.transformNParamInUrl(candidateUrl)
+                            } ?: candidateUrl
+                            if (transformed != candidateUrl) {
+                                candidateUrl = transformed
+                                Timber.tag(logTag).d("N-transform applied successfully")
                             }
                         } catch (e: Exception) {
-                            Timber.tag(logTag).e(e, "CipherDeobfuscator n-transform error")
+                            Timber.tag(logTag).e(e, "N-transform failed: ${e.message}")
                         }
-
-                        if (nTransformWorked) break@clientLoop
                     }
-                }
+
+                    // Apply PoToken SECOND (after n-transform - main branch order)
+                    // PoToken is base64; URL-encoding it breaks validation.
+                    if (currentClient.useWebPoTokens && poToken?.streamingDataPoToken != null) {
+                        Timber.tag(logTag).d("Appending pot= parameter to stream URL")
+                        val separator = if ("?" in candidateUrl) "&" else "?"
+                        candidateUrl = "${candidateUrl}${separator}pot=${poToken.streamingDataPoToken}"
+                    }
+
+                    val expiresIn = streamPlayerResponse.streamingData?.expiresInSeconds
+                        ?: DEFAULT_STREAM_EXPIRY_SECONDS
+                    Timber.tag(logTag).d("Stream expires in: $expiresIn seconds")
+
+                    val urlHost = try { java.net.URL(candidateUrl).host } catch (e: Exception) { "unknown" }
+                    Timber.tag(logTag).d("Stream URL host: $urlHost, pot length: ${poToken?.streamingDataPoToken?.length ?: 0}")
+
+                    if (clientIndex == STREAM_FALLBACK_CLIENTS.size - 1 || isPrivatelyOwnedTrack) {
+                        if (isPrivatelyOwnedTrack) {
+                            Timber.tag(logTag).d("Skipping validation for privately owned track: ${currentClient.clientName}")
+                        } else {
+                            Timber.tag(logTag).d("Using last fallback client without validation: ${STREAM_FALLBACK_CLIENTS[clientIndex].clientName}")
+                        }
+                        Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId, private=$isPrivatelyOwnedTrack")
+                        format = candidate
+                        streamUrl = candidateUrl
+                        streamExpiresInSeconds = expiresIn
+                        break@clientLoop
+                    }
+
+                    val durationMs = candidate.approxDurationMs?.toLongOrNull()
+                    if (validateStatus(candidateUrl, candidate.contentLength, durationMs, currentClient.userAgent)) {
+                        Timber.tag(logTag).d("Stream validated successfully with client: ${currentClient.clientName}")
+                        PlaybackLogManager.log(PlaybackLogLevel.INFO, "Stream validated", currentClient.clientName)
+                        Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId")
+                        format = candidate
+                        streamUrl = candidateUrl
+                        streamExpiresInSeconds = expiresIn
+                        break@clientLoop
+                    } else {
+                        rejectedUnvalidatedStream = true
+                        Timber.tag(logTag).d("Stream validation failed for client: ${currentClient.clientName}")
+
+                        // For web clients: try alternate n-transform and re-validate (Zemer approach)
+                        if (currentClient.useWebPoTokens) {
+                            var nTransformWorked = false
+
+                            try {
+                                val nTransformed = withTimeoutOrNull(WEBVIEW_HELPER_TIMEOUT_MS) {
+                                    CipherDeobfuscator.transformNParamInUrl(candidateUrl)
+                                } ?: candidateUrl
+                                if (nTransformed != candidateUrl) {
+                                    Timber.tag(logTag).d("CipherDeobfuscator n-transform applied, re-validating...")
+                                    if (validateStatus(nTransformed, candidate.contentLength, durationMs, currentClient.userAgent)) {
+                                        Timber.tag(logTag).d("N-transformed URL VALIDATED OK!")
+                                        format = candidate
+                                        streamUrl = nTransformed
+                                        streamExpiresInSeconds = expiresIn
+                                        nTransformWorked = true
+                                        Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId (cipher n-transform)")
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Timber.tag(logTag).e(e, "CipherDeobfuscator n-transform error")
+                            }
+
+                            if (nTransformWorked) break@clientLoop
+                        }
+                    }
                 }
             } else {
                 val status = streamPlayerResponse?.playabilityStatus?.status ?: "Unknown"
@@ -1086,6 +1201,17 @@ object YTPlayerUtils {
                 PlaybackLogManager.log(PlaybackLogLevel.WARNING, "Client failed: ${client.clientName}", "$status: $reason")
                 
             }
+        }
+
+        // Every client that produced a URL was refused past YouTube's preview
+        // window. That is the bot challenge, and the caller rotates the guest
+        // identity before retrying instead of playing a minute of audio.
+        if (rejectedUnvalidatedStream && streamUrl == null) {
+            val detail = "Stream was refused beyond YouTube's preview window; " +
+                "sign in to confirm that you're not a bot"
+            Timber.tag(logTag).e(detail)
+            PlaybackLogManager.log(PlaybackLogLevel.BOT, "Preview-only streams", detail)
+            throw PlaybackException(detail, null, PlaybackException.ERROR_CODE_REMOTE_ERROR)
         }
 
         if (streamPlayerResponse == null) {
@@ -1101,17 +1227,6 @@ object YTPlayerUtils {
                 null,
                 PlaybackException.ERROR_CODE_REMOTE_ERROR
             )
-        }
-
-        // Every client that produced a URL was refused past YouTube's preview
-        // window. That is the bot challenge, and the caller rotates the guest
-        // identity before retrying instead of playing a minute of audio.
-        if (rejectedUnvalidatedStream && streamUrl == null) {
-            val detail = "Stream was refused beyond YouTube's preview window; " +
-                "sign in to confirm that you're not a bot"
-            Timber.tag(logTag).e(detail)
-            PlaybackLogManager.log(PlaybackLogLevel.BOT, "Preview-only streams", detail)
-            throw PlaybackException(detail, null, PlaybackException.ERROR_CODE_REMOTE_ERROR)
         }
 
         if (format == null) {
@@ -1185,21 +1300,37 @@ object YTPlayerUtils {
      * rejects those URLs so the caller can move on to a client that returns a
      * fully authorized stream.
      */
-    private fun validateStatus(url: String, contentLength: Long?): Boolean {
-        Timber.tag(logTag).d("Validating stream URL status (contentLength=$contentLength)")
+    private fun validateStatus(
+        url: String,
+        contentLength: Long?,
+        approxDurationMs: Long? = null,
+        clientUserAgent: String? = null,
+    ): Boolean {
+        Timber.tag(logTag).d("Validating stream URL status (contentLength=$contentLength, durationMs=$approxDurationMs)")
         val length = contentLength?.takeIf { it > 0L }
+        val isShortTrack = approxDurationMs != null && approxDurationMs <= 90_000L
         val start = length?.let { minOf(PROBE_OFFSET_BYTES, (it - PROBE_READ_BYTES).coerceAtLeast(0L)) }
             ?: PROBE_OFFSET_BYTES
         val end = minOf(start + PROBE_RANGE_BYTES - 1, length?.minus(1) ?: Long.MAX_VALUE)
         return try {
-            when (probeStreamRange(url, start, end, length)) {
+            when (probeStreamRange(url, start, end, length, clientUserAgent)) {
                 ProbeResult.Readable -> true
                 ProbeResult.Refused -> false
                 ProbeResult.RangeNotSatisfiable -> {
-                    // No length from the player response and the file is shorter
-                    // than the probe offset: ask for the start of the file instead.
+                    // On normal-length tracks, hitting 416 at 1.5 MiB without a valid
+                    // large resource means the URL was truncated into YouTube's ~1 MiB
+                    // preview window; require reported Content-Range > 1 MiB unless the
+                    // track is genuinely short.
                     Timber.tag(logTag).d("Stream URL probe hit 416 at $start; retrying from byte 0")
-                    probeStreamRange(url, 0L, PROBE_RANGE_BYTES - 1, length) == ProbeResult.Readable
+                    val fallbackMinTotal = if (isShortTrack) 0L else MIN_NON_PREVIEW_BYTES
+                    probeStreamRange(
+                        url = url,
+                        start = 0L,
+                        end = PROBE_RANGE_BYTES - 1,
+                        expectedLength = length,
+                        clientUserAgent = clientUserAgent,
+                        minTotalBytes = fallbackMinTotal,
+                    ) == ProbeResult.Readable
                 }
             }
         } catch (e: Exception) {
@@ -1211,17 +1342,24 @@ object YTPlayerUtils {
 
     private enum class ProbeResult { Readable, Refused, RangeNotSatisfiable }
 
-    private fun probeStreamRange(url: String, start: Long, end: Long, expectedLength: Long?): ProbeResult {
-        val request = okhttp3.Request.Builder()
+    private fun probeStreamRange(
+        url: String,
+        start: Long,
+        end: Long,
+        expectedLength: Long?,
+        clientUserAgent: String? = null,
+        minTotalBytes: Long = 0L,
+    ): ProbeResult {
+        val requestBuilder = okhttp3.Request.Builder()
             .get()
             .url(url)
             .header("Range", "bytes=$start-$end")
-            .header("User-Agent", YouTubeClient.USER_AGENT_WEB)
-            .header("Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
-            .header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
             .header("Accept", "*/*")
             .header("Accept-Encoding", "identity")
-            .build()
+        buildGooglevideoHeaders(url, clientUserAgent).forEach { (name, value) ->
+            requestBuilder.header(name, value)
+        }
+        val request = requestBuilder.build()
 
         // Do NOT add a Cookie header: googlevideo.com rejects account cookies with 403.
         // Stream URLs are already authenticated via their signed query parameters.
@@ -1259,7 +1397,8 @@ object YTPlayerUtils {
                 val last = match.groupValues[2].toLongOrNull()
                 val total = match.groupValues[3].toLongOrNull()
                 if (first != start || last == null || last < first || last > end ||
-                    (total != null && total <= last)
+                    (total != null && total <= last) ||
+                    (minTotalBytes > 0L && total != null && total < minTotalBytes)
                 ) {
                     Timber.tag(logTag).d(
                         "Stream URL validation result: Refused (unexpected range $header for $start-$end)"
@@ -1268,7 +1407,12 @@ object YTPlayerUtils {
                 }
                 last - first + 1
             } else {
-                response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: expectedLength
+                val reportedLength = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: expectedLength
+                if (minTotalBytes > 0L && reportedLength != null && reportedLength < minTotalBytes) {
+                    Timber.tag(logTag).d("Stream URL validation result: Refused (preview Content-Length=$reportedLength)")
+                    return@use ProbeResult.Refused
+                }
+                reportedLength
             }
 
             val required = minOf(PROBE_READ_BYTES, available ?: PROBE_READ_BYTES).toInt()
@@ -1302,6 +1446,7 @@ object YTPlayerUtils {
 
     /** YouTube caps unvalidated stream URLs at roughly the first megabyte. */
     private const val PROBE_OFFSET_BYTES = 1_572_864L
+    private const val MIN_NON_PREVIEW_BYTES = 1_048_576L
     private const val PROBE_RANGE_BYTES = 512L * 1024
     private const val PROBE_READ_BYTES = 16L * 1024
     private const val PROBE_TIMEOUT_MS = 6_000L

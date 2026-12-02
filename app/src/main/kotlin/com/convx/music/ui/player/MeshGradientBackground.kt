@@ -104,6 +104,7 @@ fun MeshGradientBackground(
     driftMillis: Int = 8_000,
     /** Palette crossfade length; the player passes the ambient (DJ-synced) duration. */
     transitionMillis: Int = 1_400,
+    paused: Boolean = false,
 ) {
     // The dynamic-blur preference also controls motion visible only through this blur.
     val (reduceMotion) = rememberPreference(ReduceDynamicBlurKey, false)
@@ -130,7 +131,8 @@ fun MeshGradientBackground(
     // Read in the draw lambda, not here: an Animatable read during draw invalidates the
     // draw phase only, leaving composition out of the loop.
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(trackKey, reduceMotion) {
+    LaunchedEffect(trackKey, reduceMotion, paused) {
+        if (paused) return@LaunchedEffect
         if (reduceMotion) {
             phase.snapTo(0f)
         } else {
@@ -143,7 +145,8 @@ fun MeshGradientBackground(
 
     // Scaled up so the blur's clamped edges never come into view, then the whole layer
     // is blurred (RenderEffect, API 31+; a no-op below, where the radial falloff already
-    // reads soft enough on its own).
+    // reads soft enough on its own). Pause RenderEffect blur while active video plays so
+    // the GPU keeps locked frame pacing on video decode/presentation.
     Canvas(
         modifier = modifier
             .fillMaxSize()
@@ -151,7 +154,7 @@ fun MeshGradientBackground(
                 scaleX = 1.3f
                 scaleY = 1.3f
             }
-            .blur(64.dp),
+            .then(if (paused) Modifier else Modifier.blur(64.dp)),
     ) {
         val drift = phase.value
         drawRect(baseColor.value)

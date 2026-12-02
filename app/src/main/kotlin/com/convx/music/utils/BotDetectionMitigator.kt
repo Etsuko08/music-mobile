@@ -57,13 +57,11 @@ object BotDetectionMitigator {
 
     /**
      * Call this when a playback error occurs.
-     * Returns true if rotation might help (looks like bot detection).
+     * Returns true if rotation might help (all non-geo guest failures).
      */
     fun notifyPlaybackFailure(isLoggedIn: Boolean, errorMessage: String? = null): Boolean {
         if (isLoggedIn) return false
-        if (isGeoError(errorMessage) || !isBotDetectionError(errorMessage)) return false
-
-        return true
+        return !isGeoError(errorMessage)
     }
 
     /**
@@ -73,8 +71,12 @@ object BotDetectionMitigator {
         if (!YouTube.cookie.isNullOrBlank()) return@withLock
         val now = System.nanoTime()
         val lastRefreshAtNanos = lastRefreshNanos
-        if (lastRefreshAtNanos != null && now - lastRefreshAtNanos < REFRESH_COOLDOWN_NANOS) return@withLock
-        lastRefreshNanos = now
+        if (!YouTube.visitorData.isNullOrBlank() &&
+            lastRefreshAtNanos != null &&
+            now - lastRefreshAtNanos < REFRESH_COOLDOWN_NANOS
+        ) {
+            return@withLock
+        }
         Timber.tag(TAG).i("Refreshing guest session metadata")
         PlaybackLogManager.log(
             PlaybackLogLevel.BOT,
@@ -87,6 +89,7 @@ object BotDetectionMitigator {
             val currentLocale = YouTube.locale
 
             YouTube.refreshVisitorData().onSuccess { newData ->
+                lastRefreshNanos = System.nanoTime()
                 Timber.tag(TAG).i("New visitorData obtained successfully for region ${currentLocale.gl}.")
                 
                 // Keep the replacement token across process restarts.

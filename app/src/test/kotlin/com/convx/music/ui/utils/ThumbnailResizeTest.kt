@@ -72,4 +72,23 @@ class ThumbnailResizeTest {
             url.resize(200, 300),
         )
     }
+
+    @Test
+    fun `top picks artwork upgrades signed ytimg webp and small googleuser urls cleanly`() {
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+            resizeTopPickArtworkUrl(
+                "https://i.ytimg.com/vi_webp/dQw4w9WgXcQ/hqdefault.webp?sqp=-oaymwEcCPYBEIoBSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLTest",
+                1000,
+            ),
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w1000-h1000-p-l90-rj",
+            resizeTopPickArtworkUrl("https://lh3.googleusercontent.com/abc123=s120-c-k-c0x00ffffff-no-rj", 1000),
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w1000-h1000-p-l90-rj",
+            resizeTopPickArtworkUrl("https://lh3.googleusercontent.com/abc123=w226-h226-l90-rj", 1000),
+        )
+    }
 }

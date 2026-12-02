@@ -145,16 +145,25 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
                             return C.RESULT_END_OF_INPUT
                         }
                     }
-                    if (consecutiveEofRetries++ < MAX_CHUNK_RETRIES) {
-                        Timber.tag(TAG).w(error, "Retrying chunk open at $position")
+                    if (error.responseCode == 401 || error.responseCode == 403 ||
+                        error.responseCode == 404 || error.responseCode == 410
+                    ) {
+                        throw error
+                    }
+                    if (consecutiveEofRetries < MAX_CHUNK_RETRIES) {
+                        val attempt = ++consecutiveEofRetries
+                        Timber.tag(TAG).w(error, "Retrying chunk open at $position (attempt $attempt)")
                         closeUpstream()
+                        backoffRetry(attempt)
                         continue
                     }
                     throw error
                 } catch (error: Exception) {
-                    if (consecutiveEofRetries++ < MAX_CHUNK_RETRIES) {
-                        Timber.tag(TAG).w(error, "Retrying chunk open at $position")
+                    if (consecutiveEofRetries < MAX_CHUNK_RETRIES) {
+                        val attempt = ++consecutiveEofRetries
+                        Timber.tag(TAG).w(error, "Retrying chunk open at $position (attempt $attempt)")
                         closeUpstream()
+                        backoffRetry(attempt)
                         continue
                     }
                     throw error
@@ -166,9 +175,11 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
             val read = try {
                 upstream.read(buffer, offset, toRead)
             } catch (error: Exception) {
-                if (consecutiveEofRetries++ < MAX_CHUNK_RETRIES) {
-                    Timber.tag(TAG).w(error, "Retrying chunk read at $position")
+                if (consecutiveEofRetries < MAX_CHUNK_RETRIES) {
+                    val attempt = ++consecutiveEofRetries
+                    Timber.tag(TAG).w(error, "Retrying chunk read at $position (attempt $attempt)")
                     closeUpstream()
+                    backoffRetry(attempt)
                     continue
                 }
                 throw error
@@ -178,11 +189,13 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
                 if (pieceLeft > 0L) {
                     // Premature connection termination before the chunk was
                     // fully transferred. Reconnect from the advanced position.
-                    if (consecutiveEofRetries++ < MAX_CHUNK_RETRIES) {
+                    if (consecutiveEofRetries < MAX_CHUNK_RETRIES) {
+                        val attempt = ++consecutiveEofRetries
                         Timber.tag(TAG).w(
-                            "Premature EOF with $pieceLeft bytes left at $position; reconnecting"
+                            "Premature EOF with $pieceLeft bytes left at $position; reconnecting (attempt $attempt)"
                         )
                         closeUpstream()
+                        backoffRetry(attempt)
                         continue
                     }
                     throw IOException(
@@ -261,6 +274,15 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
         pieceLeft = 0L
     }
 
+    private fun backoffRetry(attempt: Int) {
+        try {
+            Thread.sleep(RETRY_BACKOFF_MS * attempt)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw java.io.InterruptedIOException("Interrupted while retrying chunk")
+        }
+    }
+
     private fun resetState() {
         opened = false
         spec = null
@@ -276,8 +298,9 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
 
     private companion object {
         const val TAG = "ChunkedDataSource"
-        const val CHUNK_BYTES = 512L * 1024
+        const val CHUNK_BYTES = 1024L * 1024
         const val MAX_CHUNK_RETRIES = 3
+        const val RETRY_BACKOFF_MS = 150L
     }
 }
 

@@ -447,9 +447,13 @@ class MusicService :
         }
     }
 
-    /** Re-resolves the active track when its video/song presentation changes. */
+    /** Re-resolves the active track only when an alternate audio provider needs syncing with video mode. */
     fun setVideoPlaybackMode(mediaId: String, enabled: Boolean) {
         if (!playerInitialized.value || player.currentMediaItem?.mediaId != mediaId) return
+        val isAlternate = alternateAudioMediaIds.contains(mediaId)
+        val inVideoAudio = videoModeMediaIds.contains(mediaId)
+        if (!shouldRestartAudioForVideoToggle(enabled, isAlternate, inVideoAudio)) return
+
         val changed = if (enabled) videoModeMediaIds.add(mediaId) else videoModeMediaIds.remove(mediaId)
         if (!changed) return
 
@@ -552,11 +556,14 @@ class MusicService :
     private val bypassCacheForQualityChange = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var currentMediaIdRetryCount = mutableMapOf<String, Int>()
-    private val MAX_RETRY_PER_SONG = 3
+    private val MAX_RETRY_PER_SONG = 4
     private val RETRY_DELAY_MS = 1000L
 
     // Limits stall recovery to tracks resolved through a lossless provider.
     private val losslessStreamMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Tracks resolved through alternate audio providers (Tidal, Spine modules, JioSaavn)
+    // that need YouTube audio swap when Video Mode toggles.
+    private val alternateAudioMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // Tracks that should fall back to standard audio after repeated lossless failures.
     private val forceStandardAudioMediaIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -867,11 +874,9 @@ class MusicService :
                             val currentId = player.currentMediaItem?.mediaId
                             val duration = player.duration
                             if (currentId != null && duration != C.TIME_UNSET && duration > 0L) {
-                                val cutoff = minOf(
-                                    (duration - PREMATURE_END_MIN_REMAINING_MS).coerceAtLeast(0L),
-                                    duration * 3 / 4,
-                                )
-                                if (position >= cutoff) prematureEndRecoveries.remove(currentId)
+                                if (!isPrematureTrackEnd(position, duration, PREMATURE_END_MIN_REMAINING_MS)) {
+                                    prematureEndRecoveries.remove(currentId)
+                                }
                             }
                             if (watchdogLastPosition == C.TIME_UNSET ||
                                 position != watchdogLastPosition
@@ -2004,6 +2009,14 @@ class MusicService :
             }
         }
 
+        /** Evicts resolved URLs without wiping cached audio bytes already on disk. */
+        fun clearResolvedUrls(mediaId: String) {
+            songUrlCache.keys
+                .filter { it == mediaId || it.startsWith("$mediaId#") }
+                .forEach(songUrlCache::remove)
+            runCatching { YTPlayerUtils.forceRefreshForVideo(mediaId) }
+        }
+
         fun hasExceededRetryLimit(mediaId: String): Boolean {
             val currentRetries = currentMediaIdRetryCount[mediaId] ?: 0
             return currentRetries >= MAX_RETRY_PER_SONG
@@ -2072,10 +2085,15 @@ class MusicService :
                 return
             }
 
+            if (mediaId.matches(YOUTUBE_ID_REGEX)) {
+                forceAacAudioMediaIds.add(mediaId)
+                forceStandardAudioMediaIds.add(mediaId)
+            }
             retryStream(
                 mediaId = mediaId,
                 reason = "parsing error (from position 0)",
                 fromStart = true,
+                clearCaches = true,
                 bypassQualityCache = true,
             )
         }
@@ -2188,7 +2206,7 @@ class MusicService :
                 return
             }
 
-            retryStream(mediaId, reason = "416 error (from position 0)", fromStart = true)
+            retryStream(mediaId, reason = "416 error (from position 0)", fromStart = true, clearCaches = true)
         }
 
         fun handlePageReloadError(mediaId: String?) {
@@ -2198,7 +2216,7 @@ class MusicService :
             }
 
             Timber.tag(TAG).d("Handling page reload error for $mediaId")
-            retryStream(mediaId, reason = "page reload error")
+            retryStream(mediaId, reason = "page reload error", clearCaches = true)
         }
 
         fun handleExpiredUrlError(mediaId: String?) {
@@ -2207,18 +2225,20 @@ class MusicService :
                 return
             }
 
-            incrementRetryCount(mediaId)
-
-            songUrlCache.remove(mediaId)
-            Timber.tag(TAG).d("Cleared cached URL for $mediaId")
-
-            try {
-                YTPlayerUtils.forceRefreshForVideo(mediaId)
-            } catch (e: Exception) {
-                Timber.tag(TAG).e(e, "Failed to clear decryption caches")
+            clearResolvedUrls(mediaId)
+            Timber.tag(TAG).d("Cleared cached URLs for $mediaId after 403")
+            // Escalate to hardware AAC + fresh cache wipe only if re-resolving the URL alone failed once.
+            val escalate = retryCountFor(mediaId) >= 1
+            if (escalate && mediaId.matches(YOUTUBE_ID_REGEX)) {
+                forceAacAudioMediaIds.add(mediaId)
+                forceStandardAudioMediaIds.add(mediaId)
             }
-
-            retryStream(mediaId, reason = "403 error", clearCaches = false)
+            retryStream(
+                mediaId = mediaId,
+                reason = "403 error",
+                clearCaches = escalate,
+                bypassQualityCache = escalate,
+            )
         }
 
         fun handleGenericIOError(mediaId: String?) {
@@ -2227,7 +2247,20 @@ class MusicService :
                 return
             }
 
-            retryStream(mediaId, reason = "generic IO error")
+            // Preserve downloaded/cached prefix on the first transient IO error so
+            // high-bitrate tracks resume without purging buffered audio and reloading from scratch.
+            clearResolvedUrls(mediaId)
+            val repeatedFailure = retryCountFor(mediaId) >= 1
+            if (retryCountFor(mediaId) >= 2 && mediaId.matches(YOUTUBE_ID_REGEX)) {
+                forceAacAudioMediaIds.add(mediaId)
+                forceStandardAudioMediaIds.add(mediaId)
+            }
+            retryStream(
+                mediaId = mediaId,
+                reason = "generic IO error",
+                clearCaches = repeatedFailure,
+                bypassQualityCache = repeatedFailure,
+            )
         }
 
         fun handleFinalFailure() {
@@ -3250,12 +3283,7 @@ class MusicService :
                 val endedAt = player.currentPosition
                 val isPremature = mediaId != null &&
                     duration != C.TIME_UNSET &&
-                    duration > 0L &&
-                    endedAt > 0L &&
-                    endedAt < minOf(
-                        (duration - PREMATURE_END_MIN_REMAINING_MS).coerceAtLeast(0L),
-                        duration * 3 / 4,
-                    )
+                    isPrematureTrackEnd(endedAt, duration, PREMATURE_END_MIN_REMAINING_MS)
                 if (isPremature && mediaId != null) {
                     handlePrematureTrackEnd(mediaId, index, endedAt, duration)
                 } else if (
@@ -3666,10 +3694,6 @@ class MusicService :
             return
         }
 
-        if (mediaId != null) {
-            errorRecovery.performAggressiveCacheClear(mediaId)
-        }
-
         val errorType = PlaybackErrorClassifier.classify(error, isNetworkConnected.value)
         if (handleClassifiedError(errorType, error, mediaId)) return
 
@@ -3816,8 +3840,20 @@ class MusicService :
                         .Builder()
                         .retryOnConnectionFailure(true)
                         .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                        .connectionPool(okhttp3.ConnectionPool(8, 30, java.util.concurrent.TimeUnit.SECONDS))
+                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                        .connectionPool(okhttp3.ConnectionPool(16, 5, java.util.concurrent.TimeUnit.MINUTES))
+                        .addInterceptor { chain ->
+                            val request = chain.request()
+                            val urlString = request.url.toString()
+                            if (!urlString.contains("googlevideo.com", ignoreCase = true)) {
+                                return@addInterceptor chain.proceed(request)
+                            }
+                            val builder = request.newBuilder()
+                            YTPlayerUtils.buildGooglevideoHeaders(urlString).forEach { (name, value) ->
+                                builder.header(name, value)
+                            }
+                            chain.proceed(builder.build())
+                        }
                         .dns(object : Dns {
                             override fun lookup(hostname: String): List<InetAddress> {
                                 val addresses = Dns.SYSTEM.lookup(hostname)
@@ -4150,6 +4186,12 @@ class MusicService :
                 losslessStreamMediaIds.remove(mediaId)
             }
 
+            if (playbackData.isTidalStream || playbackData.isSpineStream || playbackData.isSaavnStream) {
+                alternateAudioMediaIds.add(mediaId)
+            } else {
+                alternateAudioMediaIds.remove(mediaId)
+            }
+
             songUrlCache[effKey] =
                 streamUrl to System.currentTimeMillis() + (playbackData.streamExpiresInSeconds * 1000L)
 
@@ -4301,11 +4343,14 @@ class MusicService :
                         return@Factory dataSpec
                     }
 
-                    // Limit reads to cached bytes so later requests return through this resolver.
-                    val cachedSpan = playerCache.cachedSpanFrom(effKey, dataSpec.position, CHUNK_LENGTH)
-                    if (cachedSpan > 0) {
+                    // Only serve cache-only when the entire remainder of the track is
+                    // cached on disk. Returning a partial subrange here truncated songs
+                    // > 10 MiB as if EOF had been reached; leaving the resolved URI on the
+                    // DataSpec still reads all cached spans from playerCache first and
+                    // streams the rest seamlessly via ChunkedDataSource.
+                    if (playerCache.isCachedToEnd(effKey, dataSpec.position)) {
                         recoverSongOnce(mediaId)
-                        return@Factory spec.subrange(0, cachedSpan)
+                        return@Factory spec
                     }
 
                     songUrlCache[effKey]?.takeIf { it.second > System.currentTimeMillis() }?.let {
@@ -4319,11 +4364,7 @@ class MusicService :
                 // This synchronous API may block; prefetch usually resolves the URL first.
                 val resolved = runBlocking(Dispatchers.IO) { fetchResolvedStream(mediaId, effKey) }
 
-                // Proxies for direct files may return incorrect Content-Range headers; request the remainder at once.
-                if (resolved.directFile) {
-                    return@Factory spec.withUri(resolved.uri)
-                }
-                return@Factory spec.withUri(resolved.uri).subrange(dataSpec.uriPositionOffset, CHUNK_LENGTH)
+                return@Factory spec.withUri(resolved.uri)
             }
         }
 
@@ -4347,7 +4388,7 @@ class MusicService :
                             mediaId.startsWith("/storage/")) return@ResolvingMediaSource progressive.createMediaSource(mediaItem)
                         val key = effectiveCacheKey(mediaId)
                         if (!bypassCacheForQualityChange.contains(mediaId) &&
-                            (downloadCache.isCached(downloadKey(mediaId), 0, 1) || playerCache.isCached(key, 0, CHUNK_LENGTH))) {
+                            (downloadCache.isCachedToEnd(downloadKey(mediaId), 0) || playerCache.isCachedToEnd(key, 0))) {
                             return@ResolvingMediaSource progressive.createMediaSource(mediaItem)
                         }
                         val cached = songUrlCache[key]?.takeIf { it.second > System.currentTimeMillis() }
@@ -4833,14 +4874,7 @@ class MusicService :
         val duration = timeline.getWindow(oldPosition.mediaItemIndex, Timeline.Window()).durationMs
         if (duration == C.TIME_UNSET || duration <= 0L) return
         val endedAt = oldPosition.positionMs
-        if (endedAt <= 0L) return
-        // Ignore a normal ending: only a cut that lands well before the last
-        // quarter (and at least 20s early) is treated as a broken stream.
-        val prematureCutoff = minOf(
-            (duration - PREMATURE_END_MIN_REMAINING_MS).coerceAtLeast(0L),
-            duration * 3 / 4,
-        )
-        if (endedAt >= prematureCutoff) return
+        if (!isPrematureTrackEnd(endedAt, duration, PREMATURE_END_MIN_REMAINING_MS)) return
         handlePrematureTrackEnd(mediaItem.mediaId, oldPosition.mediaItemIndex, endedAt, duration)
     }
 
@@ -4994,7 +5028,7 @@ class MusicService :
             PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
         )
         /** A stream that ends this far before its metadata duration is treated as cut. */
-        private const val PREMATURE_END_MIN_REMAINING_MS = 20_000L
+        private const val PREMATURE_END_MIN_REMAINING_MS = 8_000L
         private const val PREMATURE_END_REWIND_MS = 3_000L
         private const val MAX_PREMATURE_END_RECOVERIES = 2
         private val YOUTUBE_ID_REGEX = Regex("[A-Za-z0-9_-]{11}")
@@ -5051,3 +5085,30 @@ class MusicService :
             private set
     }
 }
+
+private const val DEFAULT_PREMATURE_END_MIN_REMAINING_MS = 8_000L
+private const val MIN_TRACK_DURATION_FOR_END_CHECK_MS = 15_000L
+
+/**
+ * Detects streams that stopped significantly before their declared duration (including in the final
+ * 25%, where AUTO low-bitrate streams previously failed without triggering recovery).
+ */
+internal fun isPrematureTrackEnd(
+    endedAtMs: Long,
+    durationMs: Long,
+    minRemainingMs: Long = DEFAULT_PREMATURE_END_MIN_REMAINING_MS,
+): Boolean {
+    if (durationMs <= MIN_TRACK_DURATION_FOR_END_CHECK_MS || endedAtMs <= 0L) return false
+    val cutoff = (durationMs - minRemainingMs).coerceAtLeast(0L)
+    return endedAtMs < cutoff
+}
+
+/**
+ * Only restarts audio when switching between an alternate audio provider (Tidal/Spine/Saavn) and
+ * YouTube video-synced audio. Standard YouTube audio keeps playing uninterrupted across toggles.
+ */
+internal fun shouldRestartAudioForVideoToggle(
+    enabled: Boolean,
+    isAlternateAudio: Boolean,
+    inVideoModeAudio: Boolean,
+): Boolean = if (enabled) isAlternateAudio && !inVideoModeAudio else inVideoModeAudio

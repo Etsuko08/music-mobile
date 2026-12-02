@@ -529,11 +529,15 @@ fun BottomSheetPlayer(
     // Match backdrop timing to the audio crossfade; use a slower default otherwise.
     val crossfadeMs by playerConnection.crossfadeDurationMs.collectAsStateWithLifecycle()
     val bgFadeMs = ambientTransitionMillis(crossfadeMs)
-    // Sample video colors once per video, then transition the backdrop to them.
+    // Sample video colors once per canvas clip, never continuously while YouTube video plays.
     // Transition the backdrop after the cover and lyrics during a track change.
     val trackChoreography = rememberTrackChoreography(mediaMetadata)
     val ambientMetadata = trackChoreography.ambient.value
-    val videoLook = CanvasVideoLooks.forMedia(ambientMetadata?.id)
+    val selectedVideoId = LocalFullscreenVideo.current?.selectedVideoId
+    val selectedVideoActive = !state.isCollapsed &&
+        mediaMetadata?.id != null &&
+        selectedVideoId == mediaMetadata?.id
+    val videoLook = if (selectedVideoActive) null else CanvasVideoLooks.forMedia(ambientMetadata?.id)
 
     suspend fun extractGradientColors(source: Any, style: PlayerBackgroundStyle): List<Color>? =
         withContext(Dispatchers.IO) {
@@ -942,19 +946,20 @@ fun BottomSheetPlayer(
         },
         background = {
             val glassConfig = LocalGlassEffectConfig.current
+            val videoModeActive = !state.isCollapsed && (classicVideo.active || selectedVideoActive)
             // Only GLASS uses the full-screen capture and blur chain.
             // The V2 player uses a dark artwork tint to keep its bright controls legible.
             val v2HeroBackground = useAppleMusicPlayer && playerBackground in listOf(
                 PlayerBackgroundStyle.APPLE_MUSIC, PlayerBackgroundStyle.GRADIENT,
             )
-            val glassActive = !v2HeroBackground && playerBackground == PlayerBackgroundStyle.GLASS && isGlassAllowed()
+            val glassActive = !videoModeActive && !v2HeroBackground && playerBackground == PlayerBackgroundStyle.GLASS && isGlassAllowed()
             
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     // Isolate this layer so sibling updates do not recapture the whole background.
                     .graphicsLayer()
-                    .layerBackdrop(playerBackdrop, frozen = state.backdropFrozen)
+                    .layerBackdrop(playerBackdrop, frozen = state.backdropFrozen || videoModeActive)
                     .graphicsLayer()
                     .then(
                         if (glassActive) {
@@ -976,7 +981,7 @@ fun BottomSheetPlayer(
                     NowPlayingBackground(
                         artworkUrl = ambientMetadata?.thumbnailUrl,
                         hero = v2Look == com.convx.music.constants.PlayerLook.HERO,
-                        videoLook = CanvasVideoLooks.forMedia(ambientMetadata?.id),
+                        videoLook = if (videoModeActive) null else CanvasVideoLooks.forMedia(ambientMetadata?.id),
                         transitionMillis = maxOf(bgFadeMs, 800),
                         modifier = Modifier
                             .fillMaxSize()
@@ -1064,7 +1069,7 @@ fun BottomSheetPlayer(
                             label = "GlowAnimatedContent"
                         ) { colors ->
                             if (colors.isNotEmpty()) {
-                                val progress: androidx.compose.runtime.State<Float> = if (isPlaying && !state.isCollapsed) {
+                                val progress: androidx.compose.runtime.State<Float> = if (isPlaying && !state.isCollapsed && !videoModeActive) {
                                     val infiniteTransition =
                                         rememberInfiniteTransition(label = "GlowAnimation")
 
@@ -1295,7 +1300,7 @@ fun BottomSheetPlayer(
                                             modifier = Modifier.fillMaxSize()
                                         )
 
-                                        if (enableCanvas && canvasArtwork != null && backgroundVisible) {
+                                        if (enableCanvas && canvasArtwork != null && backgroundVisible && !videoModeActive) {
                                             BackgroundVideoView(
                                                 mediaId = ambientMetadata?.id ?: "",
                                                 videoUrl = canvasArtwork.animated ?: canvasArtwork.videoUrl.orEmpty(),
@@ -1324,7 +1329,7 @@ fun BottomSheetPlayer(
                         }
                     }
                     PlayerBackgroundStyle.LIVE_MESH -> {
-                        val shouldAnimateLiveMesh = isPlaying && !state.isCollapsed
+                        val shouldAnimateLiveMesh = isPlaying && !state.isCollapsed && !videoModeActive
                         val anchorRotation: androidx.compose.runtime.State<Float>
                         val fastRotation: androidx.compose.runtime.State<Float>
                         val slowRotation: androidx.compose.runtime.State<Float>
@@ -1388,10 +1393,9 @@ fun BottomSheetPlayer(
                                             scaleY = 1.7f
                                         }
                                         // Single melt pass over the three baked-blur layers so the
-                                        // rotating shapes read as mesh blobs. One pass on the
-                                        // container, not per layer. No-op below API 31, where the
-                                        // baked blur underneath still holds.
-                                        .blur(32.dp)
+                                        // rotating shapes read as mesh blobs. Skip RenderEffect
+                                        // while active video is decoding so the GPU stays fluid.
+                                        .then(if (videoModeActive) Modifier else Modifier.blur(32.dp))
                                 ) {
                                     val matrix = remember { 
                                         val m = ColorMatrix()
@@ -1479,6 +1483,7 @@ fun BottomSheetPlayer(
                             palette = meshPalette,
                             trackKey = ambientMetadata?.id,
                             transitionMillis = maxOf(bgFadeMs, 1400),
+                            paused = state.isCollapsed || videoModeActive,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer { alpha = backgroundAlpha() },

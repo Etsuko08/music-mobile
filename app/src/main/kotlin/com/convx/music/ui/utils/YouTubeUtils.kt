@@ -63,3 +63,40 @@ fun String.resize(
 
     return this
 }
+
+private val googleArtworkAnySizeSuffix = Regex("=(?:w\\d+(?:-h\\d+)?|s\\d+)(?:-[A-Za-z0-9_]+)*$")
+private val youtubeThumbnailWebpOrJpgPath =
+    Regex("https://i\\.ytimg\\.com/vi(?:_webp)?/([^/?#]+)/(?:default|mqdefault|hqdefault|sddefault|maxresdefault)\\.(?:jpg|webp)(?:\\?.*)?")
+
+/**
+ * Upgrades artwork URLs exclusively for Top Picks hero cards so 242.dp cards do not decode
+ * pixelated 120px/226px thumbnails, while leaving every other Home rail's sizing untouched.
+ */
+internal fun resizeTopPickArtworkUrl(url: String?, targetPx: Int): String? {
+    val raw = url?.takeIf { it.isNotBlank() } ?: return url
+    val px = targetPx.coerceAtLeast(720)
+
+    if (raw.contains("i.ytimg.com")) {
+        val match = youtubeThumbnailWebpOrJpgPath.matchEntire(raw)
+        if (match != null) {
+            val videoId = match.groupValues[1]
+            val quality = if (px >= 1000) "maxresdefault.jpg" else "sddefault.jpg"
+            // Drop query signing (?sqp=...) that pins small dimensions and breaks filename upgrades;
+            // ArtworkQualityInterceptor cascades down if maxresdefault returns 404.
+            return "https://i.ytimg.com/vi/$videoId/$quality"
+        }
+        return raw.substringBefore('?').resize(px, px)
+    }
+
+    if (raw.contains("googleusercontent.com") || raw.contains("ggpht.com")) {
+        if (raw.contains("=w")) {
+            return raw.substringBefore("=w") + "=w$px-h$px-p-l90-rj"
+        }
+        if (googleArtworkAnySizeSuffix.containsMatchIn(raw)) {
+            return raw.replace(googleArtworkAnySizeSuffix, "=w$px-h$px-p-l90-rj")
+        }
+        return "${raw.substringBefore("=")}=w$px-h$px-p-l90-rj"
+    }
+
+    return raw.resize(px, px)
+}

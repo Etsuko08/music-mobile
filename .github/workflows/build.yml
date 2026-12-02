@@ -59,6 +59,22 @@ jobs:
               -dname "CN=Etsuko,O=Etsuko,C=IN"
           fi
 
+      - name: Run Unit Tests
+        env:
+          _JAVA_OPTIONS: "-Xmx4g -XX:ReservedCodeCacheSize=512m"
+        run: |
+          ./gradlew :innertube:testDebugUnitTest :app:testArm64GmsDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4096M -XX:+UseG1GC -XX:ReservedCodeCacheSize=512M" --no-configuration-cache --console=plain --warning-mode summary
+
+      - name: Upload Unit Test Report on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: |
+            app/build/reports/tests
+            innertube/build/reports/tests
+          if-no-files-found: ignore
+
       - name: Build Optimized Release APK
         env:
           _JAVA_OPTIONS: "-Xmx6g -XX:ReservedCodeCacheSize=512m"
@@ -91,7 +107,7 @@ jobs:
             APK_SIZE_MB=$((APK_SIZE / 1048576))
             echo "APK: $APK_PATH ($APK_SIZE_MB MB) as $TAG"
 
-            NOTES="Etsuko Mobile v${VERSION_NAME} - Radio continuation and smart queue overhaul: Home cards now launch real YouTube Radio instead of dead-ending; search result song taps start radio from that song then continue with genre-matched tracks (no more all-misery loops); same-title/remix deduplication prevents the first 20 radio slots flooding with slowed/sped-up variants; end-of-playlist auto-extends via radio when Repeat is OFF; PlayerMapper tab detection fixed by page-type so Related/Lyrics endpoints survive YouTube tab reorders; HomeViewModel Quick Picks now inserts new YT songs into DB for genuinely fresh picks; Charts page fetches local + US + global charts simultaneously; video-song radio survival when Hide Video Songs is on; stale automix cleared on new queue; LocalAlbumRadio guarded for local albums. Includes all v1.8.3 search and library radio fixes."
+            NOTES="Etsuko Mobile v${VERSION_NAME} - Playback stability across Oppo/Vivo/Realme & high/auto quality, smoother Video Mode, and crisp Top Picks artwork: fixes 5-60s guest playback drops by ensuring rejected 1 MiB preview streams cannot leak out of candidate probing, matching googlevideo client headers (User-Agent/Origin/Referer) on probes and streaming chunks, bounding WebView PoToken/N-transform helpers, and enabling guest session rotation on non-geo failures; adds an AUTO mobile-data ~128 kbps hardware-AAC reliability floor (excluding <64 kbps / <1 MiB streams unless Data Saver is ON) plus true end-of-track cutoff recovery in the final 25%; eliminates HIGH quality mid-track stalls/reloads by fixing partial-cache >10 MiB EOF truncation, doubling ChunkedDataSource piece size to 1 MiB with retry backoff, and preserving cached audio across first transient IO errors; caps Video Mode to smooth hardware H.264 720p (<=30fps), pauses live GPU frame sampling and backdrop blurs during video, and avoids restarting standard YouTube audio on toggle; upgrades Top Picks card thumbnails exclusively to sharp high-res artwork without increasing data usage on other Home rails."
             gh release create "$TAG" "etsuko-mobile.apk" \
               --repo "${{ github.repository }}" \
               --title "Etsuko Mobile $TAG" \

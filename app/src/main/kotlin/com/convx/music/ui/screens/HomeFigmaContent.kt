@@ -50,7 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
+import coil3.size.Size as CoilSize
 import com.composables.sfsymbols.SfSymbols
 import com.composables.sfsymbols.monochrome.SFMusicNote
 import com.composables.sfsymbols.monochrome.SFXmark
@@ -62,13 +64,17 @@ import com.convx.music.ui.component.NavigationTitle
 import com.convx.music.ui.component.YouTubeGridItem
 import com.convx.music.ui.component.flipAndMultiply
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+import com.convx.music.ui.component.thumbnailPx
 import com.convx.music.ui.ios.compat.AppTheme
 import com.convx.music.ui.ios.compat.Icon
 import com.convx.music.ui.ios.compat.Text
 import com.convx.music.ui.ios.foundation.IosTheme
 import com.convx.music.ui.screens.library.apple.Cover
 import com.convx.music.ui.theme.LocalPageMetrics
+import com.convx.music.ui.utils.rememberArtworkSourceOwner
 import com.convx.music.ui.utils.rememberGridSpacing
+import com.convx.music.ui.utils.resizeTopPickArtworkUrl
+import com.convx.music.ui.utils.sharedArtworkImageListener
 import com.convx.music.ui.utils.sharedArtworkSource
 import com.music.innertube.models.AlbumItem
 import com.music.innertube.models.ArtistItem
@@ -188,7 +194,10 @@ internal fun LazyListScope.figmaRail(
                         modifier = Modifier.animateItem(),
                     ) {
                         if (hero) {
-                            FigmaTopPickCard(item = item)
+                            FigmaTopPickCard(
+                                item = item,
+                                highResolutionArtwork = key == "top_picks",
+                            )
                         } else {
                             YouTubeGridItem(
                                 item = item,
@@ -273,6 +282,7 @@ internal fun HomeSignInCard(onGetStarted: () -> Unit, onDismiss: () -> Unit, mod
 internal fun FigmaTopPickCard(
     item: YTItem,
     modifier: Modifier = Modifier,
+    highResolutionArtwork: Boolean = false,
 ) {
     FigmaTopPickCard(
         thumbnail = item.thumbnail,
@@ -291,6 +301,7 @@ internal fun FigmaTopPickCard(
         // A song opens its album, so it claims the album's id for the cover flight.
         artworkKey = if (item is SongItem) item.album?.id else item.id,
         modifier = modifier,
+        highResolutionArtwork = highResolutionArtwork,
     )
 }
 
@@ -302,11 +313,30 @@ internal fun FigmaTopPickCard(
     detail: String?,
     artworkKey: String?,
     modifier: Modifier = Modifier,
+    highResolutionArtwork: Boolean = false,
 ) {
     val shape = ContinuousRoundedRectangle(20.dp)
     val context = LocalContext.current
-    val request = remember(thumbnail) {
-        ImageRequest.Builder(context).data(thumbnail).crossfade(false).build()
+    val decodePx = if (highResolutionArtwork) maxOf(thumbnailPx(242.dp), 720) else 0
+    val resolvedThumbnail = remember(thumbnail, highResolutionArtwork, decodePx) {
+        if (highResolutionArtwork) resizeTopPickArtworkUrl(thumbnail, maxOf(decodePx, 1000)) else thumbnail
+    }
+    val artworkOwner = rememberArtworkSourceOwner()
+    val imageListener = if (highResolutionArtwork) {
+        sharedArtworkImageListener(artworkOwner, resolvedThumbnail)
+    } else null
+    val request = remember(resolvedThumbnail, highResolutionArtwork, decodePx) {
+        ImageRequest.Builder(context)
+            .data(resolvedThumbnail)
+            .apply {
+                if (highResolutionArtwork) {
+                    resolvedThumbnail?.let(::diskCacheKey)
+                    size(CoilSize(decodePx, decodePx))
+                    allowHardware(true)
+                }
+            }
+            .crossfade(false)
+            .build()
     }
     Column(modifier = modifier.width(242.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
@@ -323,10 +353,11 @@ internal fun FigmaTopPickCard(
         ) {
             AsyncImage(
                 model = request,
+                onSuccess = imageListener,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .sharedArtworkSource(artworkKey, thumbnail)
+                    .sharedArtworkSource(artworkKey, resolvedThumbnail, artworkOwner)
                     .size(242.dp),
             )
             Box(
@@ -336,7 +367,7 @@ internal fun FigmaTopPickCard(
                     .height(81.dp),
             ) {
                 ArtworkBlurMesh(
-                    model = thumbnail,
+                    model = resolvedThumbnail,
                     modifier = Modifier.matchParentSize(),
                     finish = { bitmap -> flipAndMultiply(bitmap, android.graphics.Color.rgb(0xC7, 0xC7, 0xC7)) },
                     finishKey = "topPickFrost",
