@@ -63,7 +63,7 @@ jobs:
         env:
           _JAVA_OPTIONS: "-Xmx4g -XX:ReservedCodeCacheSize=512m"
         run: |
-          ./gradlew :innertube:test \
+          ./gradlew :innertube:testDebugUnitTest \
             --tests com.music.innertube.RetryPolicyTest \
             --tests com.music.innertube.PlayerMapperTest \
             --tests com.music.innertube.OfficialVideoResolverTest \

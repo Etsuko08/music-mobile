@@ -474,7 +474,7 @@ version.properties                       <-- VERSION_MAJOR=1, MINOR=8, PATCH=4
   - Converted idle DSP pass-throughs to zero-copy `inputBuffer.slice()` and deferred heavy biquad/ring/tank/FFT/spatial delay allocations until effects actually activate.
 
 #### G. CI Unit Test Gate & Version Bump
-- Updated `:innertube:test` and `:app:testArm64GmsDebugUnitTest` playback, bot-mitigation, chunked-source, audio-processor, video-policy, and artwork test suite gate in `.github/workflows/build.yml` before `assembleArm64GmsRelease` (keeping pre-existing drifting `CustomEqualizerAudioProcessorTest`, `GlassTintTokensTest`, `MotionTokensTest`, `ChartsMapperTest`, and `YouTubeUrlParserTest` failures untouched).
+- Updated `:innertube:testDebugUnitTest` and `:app:testArm64GmsDebugUnitTest` playback, bot-mitigation, chunked-source, audio-processor, video-policy, and artwork test suite gate in `.github/workflows/build.yml` before `assembleArm64GmsRelease` (keeping pre-existing drifting `CustomEqualizerAudioProcessorTest`, `GlassTintTokensTest`, `MotionTokensTest`, `ChartsMapperTest`, and `YouTubeUrlParserTest` failures untouched).
 - Kept `version.properties` at `1.8.5` (`versionCode 10805`).
 - Added/updated unit tests: `RetryPolicyTest`, `AudioFormatCandidatesTest`, `ThumbnailResizeTest`, `PlaybackRecoveryAndVideoPolicyTest`, `PlaybackErrorClassifierTest`, `ChunkedDataSourceTest`, `DjModuleAudioTest`, `SpatialAudioProcessorTest`, `VocalSuppressionAudioProcessorTest`, `YTPlayerUtilsPolicyTest`, and `BotDetectionMitigatorTest`.
 
