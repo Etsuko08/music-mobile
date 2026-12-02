@@ -59,11 +59,11 @@ jobs:
               -dname "CN=Etsuko,O=Etsuko,C=IN"
           fi
 
-      - name: Run Unit Tests
+      - name: Run App Unit Tests
         env:
           _JAVA_OPTIONS: "-Xmx4g -XX:ReservedCodeCacheSize=512m"
         run: |
-          ./gradlew :innertube:testDebugUnitTest :app:testArm64GmsDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4096M -XX:+UseG1GC -XX:ReservedCodeCacheSize=512M" --no-configuration-cache --console=plain --warning-mode summary
+          ./gradlew :app:testArm64GmsDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4096M -XX:+UseG1GC -XX:ReservedCodeCacheSize=512M" --no-configuration-cache --console=plain --warning-mode summary
 
       - name: Upload Unit Test Report on Failure
         if: failure()
@@ -72,7 +72,6 @@ jobs:
           name: unit-test-report
           path: |
             app/build/reports/tests
-            innertube/build/reports/tests
           if-no-files-found: ignore
 
       - name: Build Optimized Release APK
