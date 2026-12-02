@@ -10,6 +10,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Tape stop preserves the output frame count; other PCM formats bypass it. */
 @UnstableApi
@@ -30,6 +31,7 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
     private var readPosition = 0.0
     private var tapeRate = 1.0
     private var tapeDecayPerFrame = 0.0
+    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     fun startTapeStop(durationMs: Long) {
         if (sampleRate <= 0 || channels <= 0) return
@@ -54,28 +56,42 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         channels = inputAudioFormat.channelCount
         sampleRate = inputAudioFormat.sampleRate
         ringFrames = sampleRate * RING_SECONDS
-        ring = ShortArray(ringFrames * channels)
+        ring = ShortArray(0)
         writeFrame = 0
         mode = Mode.OFF
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         return inputAudioFormat
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
-        if (remaining == 0) return
+        if (remaining == 0 || channels == 0) return
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
+
+        if (mode == Mode.OFF) {
+            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
+            inputBuffer.position(inputBuffer.limit())
+            return
+        }
+
+        val requiredRing = ringFrames * channels
+        if (ring.size != requiredRing) {
+            ring = ShortArray(requiredRing)
+        }
         val output = replaceOutputBuffer(remaining)
         val frameCount = remaining / 2 / channels
-
-        when (mode) {
-            Mode.OFF -> {
-                output.put(inputBuffer)
-                output.flip()
-                return
-            }
-            Mode.TAPE_STOP -> brake(inputBuffer, output, frameCount)
-        }
+        brake(inputBuffer, output, frameCount)
         output.flip()
     }
+
+    override fun getOutput(): ByteBuffer {
+        val processed = super.getOutput()
+        val borrowed = borrowedOutput
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
+        return if (borrowed.hasRemaining()) borrowed else processed
+    }
+
+    override fun isEnded(): Boolean = super.isEnded() && !borrowedOutput.hasRemaining()
 
     private fun brake(input: ByteBuffer, output: ByteBuffer, frameCount: Int) {
         repeat(frameCount) {
@@ -107,6 +123,7 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         mode = Mode.OFF
         writeFrame = 0
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         if (ring.isNotEmpty()) ring.fill(0)
     }
 
@@ -116,6 +133,7 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         sampleRate = 0
         ring = ShortArray(0)
         ringFrames = 0
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     companion object {

@@ -17,6 +17,7 @@ sealed class PlaybackErrorType {
     data object ExpiredUrl : PlaybackErrorType()
     data object Parsing : PlaybackErrorType()
     data object Network : PlaybackErrorType()
+    data object BotDetection : PlaybackErrorType()
     data object Other : PlaybackErrorType()
 }
 
@@ -89,6 +90,32 @@ object PlaybackErrorClassifier {
         return msg.contains("reclaim", ignoreCase = true)
     }
 
+    fun isBotDetectionError(error: PlaybackException): Boolean {
+        var cause: Throwable? = error
+        var depth = 0
+        while (cause != null && depth < 10) {
+            if (cause is com.music.innertube.InnerTubeRateLimitException) return true
+            if (com.convx.music.utils.BotDetectionMitigator.isBotDetectionError(cause.message)) return true
+            cause = cause.cause
+            depth++
+        }
+        return false
+    }
+
+    fun hasRemoteResolutionFailure(error: PlaybackException): Boolean {
+        if (error.errorCode == PlaybackException.ERROR_CODE_REMOTE_ERROR) return true
+        var cause: Throwable? = error.cause
+        var depth = 0
+        while (cause != null && depth < 10) {
+            if (cause is PlaybackException && cause.errorCode == PlaybackException.ERROR_CODE_REMOTE_ERROR) {
+                return true
+            }
+            cause = cause.cause
+            depth++
+        }
+        return false
+    }
+
     fun classify(error: PlaybackException, isNetworkConnected: Boolean): PlaybackErrorType {
         val httpCode = getHttpResponseCode(error)
         return when {
@@ -99,6 +126,7 @@ object PlaybackErrorClassifier {
             httpCode == 403 -> PlaybackErrorType.ExpiredUrl
             isParsingError(error) -> PlaybackErrorType.Parsing
             !isNetworkConnected || isNetworkFailure(error) -> PlaybackErrorType.Network
+            isBotDetectionError(error) -> PlaybackErrorType.BotDetection
             else -> PlaybackErrorType.Other
         }
     }

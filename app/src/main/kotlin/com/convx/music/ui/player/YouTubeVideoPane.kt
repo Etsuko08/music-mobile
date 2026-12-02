@@ -99,18 +99,6 @@ internal fun YouTubeVideoPane(
         if (fullscreenOnly) videoController.exoPlayer.playWhenReady = playing
     }
 
-    if (fullscreenOnly) LaunchedEffect(videoController) {
-        while (true) {
-            val exo = videoController.exoPlayer
-            android.util.Log.d(
-                "FsVideo",
-                "state=${exo.playbackState} pwr=${exo.playWhenReady} playing=${exo.isPlaying} pos=${exo.currentPosition} " +
-                    "size=${exo.videoSize.width}x${exo.videoSize.height} ready=$firstFrame failed=$failed err=${exo.playerError?.errorCodeName}",
-            )
-            delay(1_000)
-        }
-    }
-
     LaunchedEffect(inlineControls, interactionEpoch) {
         if (inlineControls) {
             delay(3_000)
@@ -187,6 +175,22 @@ internal fun YouTubeVideoPane(
         BackHandler(onBack = onClose)
         FullscreenVideoOrientation()
         val videoBackdrop = com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop()
+        val controlsShouldShow = controlsVisible && !inPictureInPicture
+        var controlsBackdropActive by remember { mutableStateOf(controlsShouldShow) }
+        LaunchedEffect(controlsShouldShow) {
+            if (controlsShouldShow) {
+                controlsBackdropActive = true
+            } else {
+                // Keep the backdrop attached through AnimatedVisibility's exit fade.
+                delay(300L)
+                controlsBackdropActive = false
+            }
+        }
+        val backdropFreezeFlag = remember { BooleanArray(1) }
+        SideEffect {
+            backdropFreezeFlag[0] = playing && firstFrame && !failed
+        }
+        val videoBackdropFrozen = remember { { backdropFreezeFlag[0] } }
         Box(
             modifier.background(Color.Black)
                 .pointerInput(stream.mediaId) {
@@ -194,16 +198,24 @@ internal fun YouTubeVideoPane(
                 }
                 .pointerInput(stream.mediaId) { detectTapGestures { controlsVisible = !controlsVisible } },
         ) {
-            Box(Modifier.fillMaxSize().layerBackdrop(videoBackdrop)) { videoSurface(Modifier.fillMaxSize()) }
+            Box(
+                Modifier.fillMaxSize().then(
+                    if (controlsBackdropActive) Modifier.layerBackdrop(videoBackdrop, frozen = videoBackdropFrozen)
+                    else Modifier
+                )
+            ) { videoSurface(Modifier.fillMaxSize()) }
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 val ratio = stream.width.coerceAtLeast(1).toFloat() / stream.height.coerceAtLeast(1)
                 val frameWidth = if (cropVideo) maxWidth else minOf(maxWidth, maxHeight * ratio)
                 val frameHeight = if (cropVideo) maxHeight else frameWidth / ratio
                 Box(Modifier.size(frameWidth, frameHeight))
             }
-            CompositionLocalProvider(com.convx.music.ui.component.LocalAppBackdrop provides videoBackdrop) {
+            CompositionLocalProvider(
+                com.convx.music.ui.component.LocalAppBackdrop provides videoBackdrop,
+                com.convx.music.ui.component.LocalAppBackdropFrozen provides videoBackdropFrozen,
+            ) {
                 AnimatedVisibility(
-                    visible = controlsVisible && !inPictureInPicture,
+                    visible = controlsShouldShow,
                     enter = fadeIn(Motion.gate(reduceMotion, Motion.swapEnter())),
                     exit = fadeOut(Motion.gate(reduceMotion, Motion.swapExit())),
                 ) {

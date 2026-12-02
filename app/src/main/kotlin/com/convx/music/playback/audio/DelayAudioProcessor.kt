@@ -71,7 +71,7 @@ class DelayAudioProcessor(
         channelCount = if (supported) inputAudioFormat.channelCount else 0
         if (supported) {
             ringFrames = (sampleRate * MAX_DELAY_MS / 1000L).toInt().coerceAtLeast(2)
-            if (ring.size != ringFrames * channelCount) ring = FloatArray(ringFrames * channelCount)
+            ring = FloatArray(0)
             retuneFrames = (sampleRate * RETUNE_SECONDS).toInt().coerceAtLeast(1)
             envelopeAttack = (1.0 - exp(-1.0 / (sampleRate * 0.012))).toFloat()
             envelopeRelease = (1.0 - exp(-1.0 / (sampleRate * 0.18))).toFloat()
@@ -114,6 +114,9 @@ class DelayAudioProcessor(
             return
         }
 
+        if (ring.size != ringFrames * channelCount) {
+            ring = FloatArray(ringFrames * channelCount)
+        }
         val out = replaceOutputBuffer(byteCount)
         val program = resolvedType()
         if (configuredType != program) configureProgram(program)

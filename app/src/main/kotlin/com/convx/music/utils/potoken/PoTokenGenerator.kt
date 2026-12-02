@@ -3,6 +3,7 @@ package com.convx.music.utils.potoken
 import android.webkit.CookieManager
 import com.convx.music.utils.cipher.CipherDeobfuscator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,6 +58,20 @@ class PoTokenGenerator {
                     null
                 }
                 else -> throw e // includes PoTokenException
+            }
+        }
+    }
+
+    suspend fun invalidateSession() {
+        webPoTokenGenLock.withLock {
+            val stale = webPoTokenGenerator
+            webPoTokenGenerator = null
+            webPoTokenSessionId = null
+            webPoTokenStreamingPot = null
+            if (stale != null) {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    runCatching { stale.close() }
+                }
             }
         }
     }

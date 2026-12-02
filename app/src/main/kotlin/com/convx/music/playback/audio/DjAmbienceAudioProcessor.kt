@@ -53,6 +53,7 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
     private var frameDry = FloatArray(0)
     private var frameWet = FloatArray(0)
     private var tailFramesLeft = 0
+    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     fun stop() {
         wetMix = 0f
@@ -68,9 +69,31 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         val scale = sampleRate / REFERENCE_SAMPLE_RATE
         stereoSpreadFrames = (37 * scale).roundToInt().coerceAtLeast(1)
+        combs = emptyArray()
+        diffusion = emptyArray()
+        early = emptyArray()
+        combPositions = emptyArray()
+        diffusionPositions = emptyArray()
+        combDamping = emptyArray()
+        highPassState = FloatArray(0)
+        frameDry = FloatArray(0)
+        frameWet = FloatArray(0)
+        mixStep = smoothing(MIX_GLIDE_SECONDS)
+        highPassStep = cutoffStep(140f)
+        attack = smoothing(0.012)
+        release = smoothing(0.24)
+        appliedType = null
+        currentMix = 0f
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
+        return inputAudioFormat
+    }
+
+    private fun ensureTankAllocated() {
+        if (combs.size == channels) return
+        val scale = sampleRate / REFERENCE_SAMPLE_RATE
+        val spreadCapacity = (channels - 1) * stereoSpreadFrames
         frameDry = FloatArray(channels)
         frameWet = FloatArray(channels)
-        val spreadCapacity = (channels - 1) * stereoSpreadFrames
         combs = Array(channels) { Array(COMB_COUNT) { FloatArray((MAX_COMB_FRAMES * scale).roundToInt() + spreadCapacity + 1) } }
         diffusion = Array(channels) { Array(DIFFUSION_COUNT) { FloatArray((MAX_DIFFUSION_FRAMES * scale).roundToInt() + spreadCapacity + 1) } }
         early = Array(channels) { FloatArray((sampleRate * MAX_EARLY_SECONDS).roundToInt().coerceAtLeast(1)) }
@@ -78,14 +101,7 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         diffusionPositions = Array(channels) { IntArray(DIFFUSION_COUNT) }
         combDamping = Array(channels) { FloatArray(COMB_COUNT) }
         highPassState = FloatArray(channels)
-        mixStep = smoothing(MIX_GLIDE_SECONDS)
-        highPassStep = cutoffStep(140f)
-        attack = smoothing(0.012)
-        release = smoothing(0.24)
-        appliedType = null
-        currentMix = 0f
         applyProgram()
-        return inputAudioFormat
     }
 
     override fun onQueueEndOfStream() {
@@ -93,7 +109,14 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         tailFramesLeft = if (hasTail && channels > 0 && wetMix > 0f) (sampleRate * TAIL_SECONDS).roundToInt() else 0
     }
 
-    override fun isEnded(): Boolean = super.isEnded() && tailFramesLeft == 0
+    override fun isEnded(): Boolean = super.isEnded() && tailFramesLeft == 0 && !borrowedOutput.hasRemaining()
+
+    override fun getOutput(): ByteBuffer {
+        val processed = super.getOutput()
+        val borrowed = borrowedOutput
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
+        return if (borrowed.hasRemaining()) borrowed else processed
+    }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
@@ -105,20 +128,22 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
             return
         }
         if (remaining == 0 || channels == 0) return
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         if (clearRequested) {
             clearRequested = false
             clearTail()
             currentMix = 0f
         }
-        val output = replaceOutputBuffer(remaining)
         val targetMix = wetMix.coerceIn(0f, MAX_WET_MIX)
         if (targetMix == 0f && currentMix < SETTLED_MIX) {
             if (hasTail) clearTail()
             currentMix = 0f
-            output.put(inputBuffer)
-            output.flip()
+            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
+            inputBuffer.position(inputBuffer.limit())
             return
         }
+        ensureTankAllocated()
+        val output = replaceOutputBuffer(remaining)
         if (appliedType != reverbType) applyProgram()
         inputBuffer.order(ByteOrder.nativeOrder())
         output.order(ByteOrder.nativeOrder())
@@ -253,6 +278,7 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         currentMix = 0f
         streamEnded = false
         tailFramesLeft = 0
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     override fun onReset() {
@@ -267,9 +293,12 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         diffusionPositions = emptyArray()
         combDamping = emptyArray()
         highPassState = FloatArray(0)
+        frameDry = FloatArray(0)
+        frameWet = FloatArray(0)
         hasTail = false
         clearRequested = false
         appliedType = null
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     private companion object {

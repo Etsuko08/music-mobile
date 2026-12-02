@@ -293,7 +293,7 @@ private fun PlayerV2Content(
         isPlaying = isPlaying && !state.isCollapsed,
         trackFadeMillis = ambientTransitionMillis(v2CrossfadeMs),
         videoStream = videoStream.takeIf { watchVideo },
-        videoStartPositionMs = playerConnection.player.currentPosition,
+        videoStartPositionProvider = { playerConnection.player.currentPosition },
     )
     val videoLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(canvasVideo, watchVideo, videoStream?.videoId, state.isCollapsed, videoLifecycleOwner) {

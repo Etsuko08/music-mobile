@@ -6,8 +6,12 @@
 package com.convx.music.playback
 
 import androidx.media3.common.PlaybackException
+import com.music.innertube.InnerTubeRateLimitException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class PlaybackErrorClassifierTest {
 
@@ -43,5 +47,28 @@ class PlaybackErrorClassifierTest {
     fun `detects page reload error via message keyword across languages`() {
         val reload = errorOf(PlaybackException.ERROR_CODE_REMOTE_ERROR, message = "The page needs to be reloaded")
         assertEquals(PlaybackErrorType.PageReload, PlaybackErrorClassifier.classify(reload, isNetworkConnected = true))
+    }
+
+    @Test
+    fun `classifies wrapped bot detection and rate limit errors without IO retry storm`() {
+        val remoteBot = errorOf(
+            PlaybackException.ERROR_CODE_REMOTE_ERROR,
+            message = "Stream was refused beyond YouTube's preview window; sign in to confirm that you're not a bot",
+        )
+        val wrappedByResolvingSource = errorOf(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            cause = IOException("Could not resolve playback source", remoteBot),
+            message = "Source error",
+        )
+        assertEquals(PlaybackErrorType.BotDetection, PlaybackErrorClassifier.classify(wrappedByResolvingSource, isNetworkConnected = true))
+        assertEquals(PlaybackErrorType.Network, PlaybackErrorClassifier.classify(wrappedByResolvingSource, isNetworkConnected = false))
+        assertTrue(PlaybackErrorClassifier.hasRemoteResolutionFailure(wrappedByResolvingSource))
+
+        val rateLimited = errorOf(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            cause = IOException("Could not resolve playback source", InnerTubeRateLimitException(5_000L)),
+        )
+        assertEquals(PlaybackErrorType.BotDetection, PlaybackErrorClassifier.classify(rateLimited, isNetworkConnected = true))
+        assertFalse(PlaybackErrorClassifier.hasRemoteResolutionFailure(errorOf(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, cause = IOException("timeout"))))
     }
 }

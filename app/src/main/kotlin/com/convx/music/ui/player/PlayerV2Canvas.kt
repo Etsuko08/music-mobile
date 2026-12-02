@@ -184,6 +184,7 @@ internal object CanvasPosterSource {
 class CanvasVideoController internal constructor(
     internal val exoPlayer: ExoPlayer,
     private val scope: CoroutineScope,
+    private val hasDownloadedCanvas: (String) -> Boolean = { false },
 ) {
     /** Loop-level dissolve: out on a track change, in on the first frame. */
     internal val fade = Animatable(0f)
@@ -309,12 +310,17 @@ class CanvasVideoController internal constructor(
         stream: com.convx.music.utils.YTPlayerUtils.VideoStream,
         startPositionMs: Long,
         fadeOutMillis: Int,
+        startPositionProvider: () -> Long = { startPositionMs },
     ) {
         if (loadingVideoStream?.videoId == stream.videoId && loadingVideoStream?.url == stream.url) return
         fadeInJob?.cancel()
         liveSampleJob?.cancel()
         liveSampleJob = null
-        if (fade.value > 0f) fade.animateTo(0f, tween(fadeOutMillis, easing = SeamlessEasing))
+        val switchFadeOutMs = fadeOutMillis.coerceIn(0, VIDEO_SWITCH_FADE_OUT_MS)
+        if (fade.value > 0f) {
+            if (switchFadeOutMs > 0) fade.animateTo(0f, tween(switchFadeOutMs, easing = SeamlessEasing))
+            else fade.snapTo(0f)
+        }
         showingVideo = true
         loadingVideoStream = stream
         loadingMediaId = stream.mediaId
@@ -338,13 +344,14 @@ class CanvasVideoController internal constructor(
         exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        val resolvedStartMs = startPositionProvider().coerceAtLeast(0L)
         exoPlayer.setMediaItem(
             MediaItem.Builder()
                 .setUri(stream.url.trim())
                 .setMimeType(stream.mimeType)
                 .setCustomCacheKey("$VIDEO_CACHE_PREFIX${stream.videoId}")
                 .build(),
-            startPositionMs.coerceAtLeast(0L),
+            resolvedStartMs,
         )
         exoPlayer.prepare()
     }
@@ -389,14 +396,21 @@ class CanvasVideoController internal constructor(
 
     internal fun synchronizeTo(audioPlayer: Player) {
         if (loadingVideoStream == null || videoFailed) return
-        exoPlayer.playWhenReady = audioPlayer.isPlaying
-        if (exoPlayer.playbackParameters.speed != audioPlayer.playbackParameters.speed) {
-            exoPlayer.setPlaybackSpeed(audioPlayer.playbackParameters.speed)
+        val shouldPlay = audioPlayer.isPlaying
+        if (exoPlayer.playWhenReady != shouldPlay) {
+            exoPlayer.playWhenReady = shouldPlay
         }
-        if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_ENDED) {
-            if (kotlin.math.abs(exoPlayer.currentPosition - audioPlayer.currentPosition) > 500L) {
-                exoPlayer.seekTo(audioPlayer.currentPosition.coerceAtLeast(0L))
-            }
+        val targetSpeed = audioPlayer.playbackParameters.speed
+        if (exoPlayer.playbackParameters.speed != targetSpeed) {
+            exoPlayer.setPlaybackSpeed(targetSpeed)
+        }
+        computeVideoSyncTargetMs(
+            videoPlaybackState = exoPlayer.playbackState,
+            videoPositionMs = exoPlayer.currentPosition,
+            videoDurationMs = exoPlayer.duration,
+            audioPositionMs = audioPlayer.currentPosition,
+        )?.let { targetMs ->
+            exoPlayer.seekTo(targetMs)
         }
     }
 
@@ -427,11 +441,17 @@ class CanvasVideoController internal constructor(
 
     private fun mediaItem(mediaId: String, url: String): MediaItem {
         val normalized = url.trim()
+        val mimeType = canvasMimeType(normalized, primary, fallback)
         return MediaItem.Builder()
             .setUri(normalized)
-            .setMimeType(canvasMimeType(normalized, primary, fallback))
-            // Same key DownloadUtil pre-caches canvas loops under.
-            .setCustomCacheKey("$mediaId#canvas")
+            .setMimeType(mimeType)
+            .apply {
+                // Same key DownloadUtil pre-caches canvas loops under; skip for online
+                // HLS manifests so they cannot poison the MP4 canvas cache key.
+                if (mimeType != androidx.media3.common.MimeTypes.APPLICATION_M3U8 || hasDownloadedCanvas(mediaId)) {
+                    setCustomCacheKey("$mediaId#canvas")
+                }
+            }
             .build()
     }
 
@@ -451,11 +471,42 @@ class CanvasVideoController internal constructor(
 
 private const val VIDEO_FADE_IN_MS = 750
 private const val VIDEO_FADE_OUT_MAX_MS = 1_400
+private const val VIDEO_SWITCH_FADE_OUT_MS = 160
+internal const val VIDEO_SYNC_THRESHOLD_MS = 1_200L
+internal const val VIDEO_END_MARGIN_MS = 500L
 private const val POSTER_MAX_PX = 720f
 private const val VIDEO_TAG = "CanvasVideo"
 private const val VIDEO_CACHE_PREFIX = "etsuko-video-picture:"
 /** A dead googlevideo connection can otherwise buffer forever with no error. */
 private const val VIDEO_LOAD_TIMEOUT_MS = 20_000L
+
+internal fun computeVideoSyncTargetMs(
+    videoPlaybackState: Int,
+    videoPositionMs: Long,
+    videoDurationMs: Long,
+    audioPositionMs: Long,
+    syncThresholdMs: Long = VIDEO_SYNC_THRESHOLD_MS,
+    endMarginMs: Long = VIDEO_END_MARGIN_MS,
+): Long? {
+    if (videoPlaybackState != Player.STATE_READY && videoPlaybackState != Player.STATE_ENDED) {
+        return null
+    }
+    val safeAudioPos = audioPositionMs.coerceAtLeast(0L)
+    val safeVideoPos = videoPositionMs.coerceAtLeast(0L)
+    val validDuration = videoDurationMs.takeIf { it != C.TIME_UNSET && it > 0L }
+    if (videoPlaybackState == Player.STATE_ENDED) {
+        if (validDuration == null) return null
+        return if (safeAudioPos < validDuration - syncThresholdMs) safeAudioPos else null
+    }
+    if (validDuration != null && safeAudioPos >= validDuration - endMarginMs) {
+        return null
+    }
+    return if (kotlin.math.abs(safeVideoPos - safeAudioPos) > syncThresholdMs) {
+        safeAudioPos
+    } else {
+        null
+    }
+}
 
 /**
  * V2's single canvas decoder. [isPlaying] should already fold in "sheet not collapsed";
@@ -468,13 +519,17 @@ fun rememberCanvasVideoController(
     trackFadeMillis: Int,
     videoStream: com.convx.music.utils.YTPlayerUtils.VideoStream? = null,
     videoStartPositionMs: Long = 0L,
+    videoStartPositionProvider: () -> Long = { videoStartPositionMs },
 ): CanvasVideoController {
     val context = LocalContext.current
+    val downloadUtil = com.convx.music.LocalDownloadUtil.current.get()
     val mediaSourceFactory = rememberCanvasMediaSourceFactory()
     val scope = rememberCoroutineScope()
+    val latestStartPositionProvider by rememberUpdatedState(videoStartPositionProvider)
     val controller = remember {
         val player = ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(createVideoLoadControl())
             .build()
             .apply {
                 trackSelectionParameters = trackSelectionParameters
@@ -497,7 +552,11 @@ fun rememberCanvasVideoController(
                 repeatMode = Player.REPEAT_MODE_ONE
                 playWhenReady = false
             }
-        CanvasVideoController(player, scope)
+        CanvasVideoController(
+            exoPlayer = player,
+            scope = scope,
+            hasDownloadedCanvas = { id -> downloadUtil.downloadCache.isCached("$id#canvas", 0, 1) },
+        )
     }
     DisposableEffect(controller) {
         val listener = object : Player.Listener {
@@ -548,7 +607,12 @@ fun rememberCanvasVideoController(
     val fallback = artwork?.animated?.takeIf { it.isNotBlank() }
     LaunchedEffect(mediaId, primary, fallback, videoStream) {
         if (videoStream != null) {
-            controller.loadVideo(videoStream, videoStartPositionMs, fadeOut)
+            controller.loadVideo(
+                stream = videoStream,
+                startPositionMs = latestStartPositionProvider(),
+                fadeOutMillis = fadeOut,
+                startPositionProvider = { latestStartPositionProvider() },
+            )
         } else {
             // Leaving video mode: stop the picture straight away so a video can
             // never keep playing under the song UI, then load the canvas loop.

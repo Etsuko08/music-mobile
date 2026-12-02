@@ -59,6 +59,11 @@ class YTPlayerUtilsPolicyTest {
 
     @Test
     fun `buildGooglevideoHeaders matches client identity and avoids web origin on mobile clients`() {
+        val visionHeaders = YTPlayerUtils.buildGooglevideoHeaders("https://rr1.googlevideo.com/videoplayback?c=VISIONOS&itag=136")
+        assertEquals(YouTubeClient.VISIONOS.userAgent, visionHeaders["User-Agent"])
+        assertFalse(visionHeaders.containsKey("Origin"))
+        assertFalse(visionHeaders.containsKey("Referer"))
+
         val iosHeaders = YTPlayerUtils.buildGooglevideoHeaders("https://rr1.googlevideo.com/videoplayback?c=IOS&itag=140")
         assertEquals(YouTubeClient.IOS.userAgent, iosHeaders["User-Agent"])
         assertFalse(iosHeaders.containsKey("Origin"))
@@ -68,9 +73,22 @@ class YTPlayerUtilsPolicyTest {
         assertEquals(YouTubeClient.ANDROID_VR_1_43_32.userAgent, vrHeaders["User-Agent"])
         assertFalse(vrHeaders.containsKey("Origin"))
 
+        val vr161Headers = YTPlayerUtils.buildGooglevideoHeaders("https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&cver=1.61.48&itag=140")
+        assertEquals(YouTubeClient.ANDROID_VR_1_61_48.userAgent, vr161Headers["User-Agent"])
+
         val webHeaders = YTPlayerUtils.buildGooglevideoHeaders("https://rr1.googlevideo.com/videoplayback?c=WEB_REMIX&itag=140")
         assertEquals(YouTubeClient.USER_AGENT_WEB, webHeaders["User-Agent"])
         assertEquals(YouTubeClient.ORIGIN_YOUTUBE_MUSIC, webHeaders["Origin"])
         assertEquals(YouTubeClient.REFERER_YOUTUBE_MUSIC, webHeaders["Referer"])
+    }
+
+    @Test
+    fun `video and audio client lists contain no duplicate clients`() {
+        val videoClients = YTPlayerUtils.VIDEO_STREAM_CLIENTS
+        assertEquals(videoClients.distinct().size, videoClients.size)
+        assertTrue(videoClients.none { it.useWebPoTokens })
+
+        val audioClients = YTPlayerUtils.allStreamClients
+        assertEquals(audioClients.distinct().size, audioClients.size)
     }
 }

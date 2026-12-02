@@ -417,7 +417,13 @@ class InnerTube {
         }
     }
 
-    suspend fun getSwJsData() = withRetry { httpClient.get("https://music.youtube.com/sw.js_data") }
+    suspend fun getSwJsData() = withRetry {
+        httpClient.get("https://music.youtube.com/sw.js_data") {
+            userAgent(YouTubeClient.USER_AGENT_WEB)
+            header(HttpHeaders.CacheControl, "no-cache")
+            header(HttpHeaders.Pragma, "no-cache")
+        }
+    }
 
     suspend fun accountMenu(client: YouTubeClient) = withRetry {
         httpClient.post("account/account_menu") {

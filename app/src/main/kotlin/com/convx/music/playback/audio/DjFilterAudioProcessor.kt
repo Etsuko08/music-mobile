@@ -47,8 +47,9 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
     private var appliedLowPass = Float.NaN
     private var appliedHighPass = Float.NaN
 
-    private lateinit var lowPass: Array<Array<Biquad>>
-    private lateinit var highPass: Array<Array<Biquad>>
+    private var lowPass: Array<Array<Biquad>> = emptyArray()
+    private var highPass: Array<Array<Biquad>> = emptyArray()
+    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     fun snapToTargets() {
         snapRequested = true
@@ -71,8 +72,8 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         }
         channels = inputAudioFormat.channelCount
         sampleRate = inputAudioFormat.sampleRate
-        lowPass = Array(channels) { arrayOf(Biquad(), Biquad()) }
-        highPass = Array(channels) { arrayOf(Biquad(), Biquad()) }
+        lowPass = emptyArray()
+        highPass = emptyArray()
         currentLowPass = lowPassHz
         currentHighPass = highPassHz
         currentWidth = stereoWidth.coerceIn(0f, 1f)
@@ -80,12 +81,23 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         appliedLowPass = Float.NaN
         appliedHighPass = Float.NaN
         snapRequested = false
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         return inputAudioFormat
+    }
+
+    private fun ensureFiltersAllocated() {
+        if (lowPass.size != channels) {
+            lowPass = Array(channels) { arrayOf(Biquad(), Biquad()) }
+            highPass = Array(channels) { arrayOf(Biquad(), Biquad()) }
+            appliedLowPass = Float.NaN
+            appliedHighPass = Float.NaN
+        }
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0 || channels == 0) return
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         if (snapRequested) {
             snapRequested = false
             currentLowPass = lowPassHz
@@ -93,13 +105,15 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
             currentWidth = stereoWidth.coerceIn(0f, 1f)
             currentPan = pan
         }
-        val output = replaceOutputBuffer(remaining)
 
         if (isOpen()) {
-            output.put(inputBuffer)
-            output.flip()
+            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
+            inputBuffer.position(inputBuffer.limit())
             return
         }
+
+        ensureFiltersAllocated()
+        val output = replaceOutputBuffer(remaining)
 
         inputBuffer.order(ByteOrder.nativeOrder())
         output.order(ByteOrder.nativeOrder())
@@ -188,18 +202,30 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
             (channels != 2 || currentWidth >= 0.999f && stereoWidth >= 0.999f &&
                 abs(currentPan) <= PAN_EPSILON && abs(pan) <= PAN_EPSILON)
 
+    override fun getOutput(): ByteBuffer {
+        val processed = super.getOutput()
+        val borrowed = borrowedOutput
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
+        return if (borrowed.hasRemaining()) borrowed else processed
+    }
+
+    override fun isEnded(): Boolean = super.isEnded() && !borrowedOutput.hasRemaining()
+
     override fun onFlush() {
-        if (::lowPass.isInitialized) lowPass.forEach { channel -> channel.forEach { it.reset() } }
-        if (::highPass.isInitialized) highPass.forEach { channel -> channel.forEach { it.reset() } }
+        lowPass.forEach { channel -> channel.forEach { it.reset() } }
+        highPass.forEach { channel -> channel.forEach { it.reset() } }
         currentLowPass = lowPassHz
         currentHighPass = highPassHz
         currentWidth = stereoWidth.coerceIn(0f, 1f)
         currentPan = pan
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     override fun onReset() {
         channels = 0
         sampleRate = 0
+        lowPass = emptyArray()
+        highPass = emptyArray()
         appliedLowPass = Float.NaN
         appliedHighPass = Float.NaN
         lowPassHz = OPEN_LOW_PASS_HZ
@@ -207,6 +233,7 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         stereoWidth = 1f
         pan = 0f
         snapToTargets()
+        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     companion object {

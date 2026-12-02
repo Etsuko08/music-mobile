@@ -31,13 +31,14 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.convx.music.LocalDownloadUtil
-import com.music.innertube.YouTube
-import com.music.innertube.models.YouTubeClient
+import com.convx.music.playback.ChunkedDataSource
+import com.convx.music.utils.YTPlayerUtils
 import okhttp3.OkHttpClient
 import java.util.Locale
 import android.view.ViewGroup
@@ -85,11 +86,13 @@ fun CanvasArtworkPlayer(
     val currentOnExhausted by rememberUpdatedState(onExhausted)
     val currentOnReady by rememberUpdatedState(onReady)
 
+    val downloadUtil = LocalDownloadUtil.current.get()
     val mediaSourceFactory = rememberCanvasMediaSourceFactory()
     val exoPlayer =
         remember(initial) {
             ExoPlayer.Builder(context)
                 .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(createVideoLoadControl())
                 .build()
                 .apply {
                 trackSelectionParameters = trackSelectionParameters
@@ -158,7 +161,11 @@ fun CanvasArtworkPlayer(
                     // Same key DownloadUtil.kt pre-caches this canvas video
                     // under — without it CacheDataSource has no way to find
                     // an already-downloaded copy and always hits the network.
-                    if (!mediaId.isNullOrBlank()) setCustomCacheKey("$mediaId#canvas")
+                    // Avoid writing HLS manifests under the shared MP4 canvas key.
+                    val cacheKey = if (!mediaId.isNullOrBlank() &&
+                        (mimeType != MimeTypes.APPLICATION_M3U8 || downloadUtil.downloadCache.isCached("$mediaId#canvas", 0, 1))
+                    ) "$mediaId#canvas" else null
+                    if (cacheKey != null) setCustomCacheKey(cacheKey)
                 }
                 .build()
 
@@ -204,72 +211,73 @@ fun CanvasArtworkPlayer(
 }
 
 
-/** Canvas loops are served by several CDNs; YouTube-hosted ones need the client UA. */
+/**
+ * Shared OkHttp client for Video Mode and Canvas playback, inheriting IPv4-first DNS,
+ * dynamic proxy/auth, pooling, and timeouts from [YTPlayerUtils.httpClient] while matching
+ * googlevideo client headers (`VISIONOS`, `IOS`, `ANDROID_VR_*`, `WEB*`, etc.).
+ */
+internal fun buildCanvasOkHttpClient(): OkHttpClient =
+    YTPlayerUtils.httpClient.newBuilder()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val host = request.url.host.lowercase(Locale.ROOT)
+            val isYouTubeMediaHost =
+                host == "googlevideo.com" ||
+                    host.endsWith(".googlevideo.com") ||
+                    host == "googleusercontent.com" ||
+                    host.endsWith(".googleusercontent.com") ||
+                    host == "youtube.com" ||
+                    host.endsWith(".youtube.com") ||
+                    host == "youtube-nocookie.com" ||
+                    host.endsWith(".youtube-nocookie.com") ||
+                    host == "ytimg.com" ||
+                    host.endsWith(".ytimg.com")
+
+            if (!isYouTubeMediaHost) return@addInterceptor chain.proceed(request)
+
+            val builder = request.newBuilder()
+            YTPlayerUtils.buildGooglevideoHeaders(request.url.toString()).forEach { (name, value) ->
+                builder.header(name, value)
+            }
+            chain.proceed(builder.build())
+        }
+        .build()
+
+internal fun createVideoLoadControl(): DefaultLoadControl =
+    DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            15_000,
+            30_000,
+            750,
+            2_000,
+        )
+        .setBackBuffer(10_000, true)
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
+
+/** Canvas loops and Video Mode streams share client headers, chunked googlevideo transport, and LRU caching. */
 @Composable
 internal fun rememberCanvasMediaSourceFactory(): DefaultMediaSourceFactory {
     val context = LocalContext.current
     val downloadUtil = LocalDownloadUtil.current.get()
-    val okHttpClient =
-        remember {
-            OkHttpClient
-                .Builder()
-                .proxy(YouTube.proxy)
-                .addInterceptor { chain ->
-                    val request = chain.request()
-                    val host = request.url.host
-                    val isYouTubeMediaHost =
-                        host.endsWith("googlevideo.com") ||
-                            host.endsWith("googleusercontent.com") ||
-                            host.endsWith("youtube.com") ||
-                            host.endsWith("youtube-nocookie.com") ||
-                            host.endsWith("ytimg.com")
-
-                    if (!isYouTubeMediaHost) return@addInterceptor chain.proceed(request)
-
-                    val clientParam = request.url.queryParameter("c")?.trim().orEmpty()
-                    val isWeb =
-                        clientParam.startsWith("WEB", ignoreCase = true) ||
-                            clientParam.startsWith("WEB_REMIX", ignoreCase = true) ||
-                            request.url.toString().contains("c=WEB", ignoreCase = true)
-
-                    val userAgent =
-                        when {
-                            clientParam.startsWith("WEB", ignoreCase = true) ||
-                                clientParam.startsWith("WEB_REMIX", ignoreCase = true) -> YouTubeClient.USER_AGENT_WEB
-
-                            clientParam.startsWith("IOS", ignoreCase = true) -> YouTubeClient.IOS.userAgent
-
-                            clientParam.startsWith("ANDROID_VR", ignoreCase = true) -> YouTubeClient.ANDROID_VR_NO_AUTH.userAgent
-
-                            clientParam.startsWith("ANDROID", ignoreCase = true) -> YouTubeClient.MOBILE.userAgent
-
-                            else -> YouTubeClient.USER_AGENT_WEB
-                        }
-
-                    val builder = request.newBuilder().header("User-Agent", userAgent)
-                    if (isWeb) {
-                        builder.header("Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
-                        builder.header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
-                    }
-
-                    chain.proceed(builder.build())
-                }
-                .build()
-        }
+    val okHttpClient = remember { buildCanvasOkHttpClient() }
     return remember(okHttpClient, downloadUtil) {
-            DefaultMediaSourceFactory(
-                CacheDataSource.Factory()
-                    .setCache(downloadUtil.downloadCache)
-                    .setUpstreamDataSourceFactory(
-                        DefaultDataSource.Factory(
-                            context,
-                            OkHttpDataSource.Factory(okHttpClient),
-                        ),
-                    )
-                    .setCacheWriteDataSinkFactory(null)
-                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR),
-            )
-        }
+        val upstreamFactory = DefaultDataSource.Factory(
+            context,
+            ChunkedDataSource.Factory(OkHttpDataSource.Factory(okHttpClient)),
+        )
+        val playerCacheFactory = CacheDataSource.Factory()
+            .setCache(downloadUtil.playerCache)
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        DefaultMediaSourceFactory(
+            CacheDataSource.Factory()
+                .setCache(downloadUtil.downloadCache)
+                .setUpstreamDataSourceFactory(playerCacheFactory)
+                .setCacheWriteDataSinkFactory(null)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR),
+        )
+    }
 }
 
 /** HLS vs MP4 for a canvas URL; unknown extensions on the primary default to HLS (Apple). */

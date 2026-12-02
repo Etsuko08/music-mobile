@@ -70,9 +70,13 @@ jobs:
             --tests com.convx.music.utils.ModulePlaybackPolicyTest \
             --tests com.convx.music.playback.PlaybackErrorClassifierTest \
             --tests com.convx.music.playback.PlaybackRecoveryAndVideoPolicyTest \
+            --tests com.convx.music.playback.ChunkedDataSourceTest \
             --tests com.convx.music.playback.CachedSpanTest \
             --tests com.convx.music.playback.DashManifestTest \
             --tests com.convx.music.playback.QueueBuilderTest \
+            --tests com.convx.music.playback.audio.DjModuleAudioTest \
+            --tests com.convx.music.playback.audio.SpatialAudioProcessorTest \
+            --tests com.convx.music.playback.audio.VocalSuppressionAudioProcessorTest \
             --tests com.convx.music.ui.utils.ThumbnailResizeTest \
             --tests com.convx.music.ui.player.ThumbnailFallbackTest \
             --tests com.convx.music.ui.player.ArtworkEndpointFadeTest \
@@ -123,7 +127,7 @@ jobs:
             APK_SIZE_MB=$((APK_SIZE / 1048576))
             echo "APK: $APK_PATH ($APK_SIZE_MB MB) as $TAG"
 
-            NOTES="Etsuko Mobile v${VERSION_NAME} - Playback stability across Oppo/Vivo/Realme & high/auto quality, smoother Video Mode, and crisp Top Picks artwork: fixes 5-60s guest playback drops by ensuring rejected 1 MiB preview streams cannot leak out of candidate probing, matching googlevideo client headers (User-Agent/Origin/Referer) on probes and streaming chunks, bounding WebView PoToken/N-transform helpers, and enabling guest session rotation on non-geo failures; adds an AUTO mobile-data ~128 kbps hardware-AAC reliability floor (excluding <64 kbps / <1 MiB streams unless Data Saver is ON) plus true end-of-track cutoff recovery in the final 25%; eliminates HIGH quality mid-track stalls/reloads by fixing partial-cache >10 MiB EOF truncation, doubling ChunkedDataSource piece size to 1 MiB with retry backoff, and preserving cached audio across first transient IO errors; caps Video Mode to smooth hardware H.264 720p (<=30fps), pauses live GPU frame sampling and backdrop blurs during video, and avoids restarting standard YouTube audio on toggle; upgrades Top Picks card thumbnails exclusively to sharp high-res artwork without increasing data usage on other Home rails."
+            NOTES="Etsuko Mobile v${VERSION_NAME} - Cross-device playback stability, bot-loop recovery, smooth Video Mode, and crisp Top Picks artwork: resolves guest 'confirm you're not a bot' retry storms and Video-to-Music lockouts by preventing ResolvingMediaSource remote errors from triggering 4x IO retry loops, invalidating PoToken sessions on bot challenges, adding cache-busted visitorData rotation with short bot-challenge cooldowns, breaking early on 429 rate limits, and pausing background prefetch during bot backoff; fixes Video Mode transport headers (VISIONOS & ANDROID_VR_*), adds IPv4-first DNS, chunked googlevideo streaming, LRU disk caching, fast buffer tuning, non-blocking transitions, and OMV end-sync guards while removing fullscreen backdrop capture overhead; eliminates 1-byte Content-Range wildcard truncation in ChunkedDataSource; makes idle DJ/spatial/vocal PCM processors zero-copy; keeps HIGH/AUTO audio reliability and final-25% end recovery; and upgrades Top Picks artwork exclusively without increasing Home data usage."
             gh release create "$TAG" "etsuko-mobile.apk" \
               --repo "${{ github.repository }}" \
               --title "Etsuko Mobile $TAG" \

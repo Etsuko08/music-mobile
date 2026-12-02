@@ -301,8 +301,12 @@ class PoTokenWebView private constructor(
         continuation.resumeWithException(error)
     }
 
+    private var closed = false
+
     @MainThread
     fun close() {
+        if (closed) return
+        closed = true
         scope.cancel()
 
         webView.clearHistory()
@@ -332,6 +336,11 @@ class PoTokenWebView private constructor(
             return withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     val potWv = PoTokenWebView(context, cont)
+                    cont.invokeOnCancellation {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching { potWv.close() }
+                        }
+                    }
                     potWv.loadHtmlAndObtainBotguard()
                 }
             }

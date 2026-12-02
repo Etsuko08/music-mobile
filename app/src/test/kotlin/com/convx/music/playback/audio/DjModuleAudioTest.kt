@@ -36,7 +36,12 @@ class DjModuleAudioTest {
     @Test fun `idle DJ effects preserve decoded FLAC and multichannel Atmos samples`() {
         for ((rate, channels) in listOf(96_000 to 2, 48_000 to 6, 48_000 to 8)) {
             val format = AudioProcessor.AudioFormat(rate, channels, C.ENCODING_PCM_16BIT)
-            for (processor in listOf(DjFilterAudioProcessor(), DjTailAudioProcessor())) {
+            for (processor in listOf(
+                DjFilterAudioProcessor(),
+                DjTailAudioProcessor(),
+                DjAmbienceAudioProcessor(),
+                DelayAudioProcessor(),
+            )) {
                 assertEquals(format, processor.configure(format))
                 processor.flush()
                 assertTrue(processor.isActive)

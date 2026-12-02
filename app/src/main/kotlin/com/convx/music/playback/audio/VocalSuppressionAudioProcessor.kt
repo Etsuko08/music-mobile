@@ -28,7 +28,7 @@ class VocalSuppressionAudioProcessor : BaseAudioProcessor() {
             field = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
         }
 
-    private val reducer = CenteredVocalReducer()
+    private var reducer: CenteredVocalReducer? = null
     private var samples = ShortArray(0)
     private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
@@ -42,12 +42,13 @@ class VocalSuppressionAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        reducer.bypass()
+        reducer?.bypass()
         borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     override fun onReset() {
-        reducer.bypass()
+        reducer?.bypass()
+        reducer = null
         samples = ShortArray(0)
         borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
@@ -60,11 +61,12 @@ class VocalSuppressionAudioProcessor : BaseAudioProcessor() {
         if (strength <= 0f || inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
             inputAudioFormat.channelCount != 2 || inputAudioFormat.sampleRate <= 0
         ) {
-            reducer.bypass()
+            reducer?.bypass()
             borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
             inputBuffer.position(inputBuffer.limit())
             return
         }
+        val activeReducer = reducer ?: CenteredVocalReducer().also { reducer = it }
         val outputBuffer = replaceOutputBuffer(byteCount).order(ByteOrder.nativeOrder())
         val sampleCount = byteCount / (BYTES_PER_SAMPLE * CHANNELS) * CHANNELS
 
@@ -72,7 +74,7 @@ class VocalSuppressionAudioProcessor : BaseAudioProcessor() {
         inputBuffer.order(ByteOrder.nativeOrder())
         repeat(sampleCount) { samples[it] = inputBuffer.short }
 
-        reducer.process(samples, sampleCount / CHANNELS, inputAudioFormat.sampleRate, strength)
+        activeReducer.process(samples, sampleCount / CHANNELS, inputAudioFormat.sampleRate, strength)
 
         repeat(sampleCount) { outputBuffer.putShort(samples[it]) }
         outputBuffer.put(inputBuffer)

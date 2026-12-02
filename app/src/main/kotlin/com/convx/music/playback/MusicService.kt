@@ -3697,9 +3697,13 @@ class MusicService :
         val errorType = PlaybackErrorClassifier.classify(error, isNetworkConnected.value)
         if (handleClassifiedError(errorType, error, mediaId)) return
 
-        // For IO_UNSPECIFIED and IO_BAD_HTTP_STATUS, try recovery first
-        if (error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+        // For IO_UNSPECIFIED and IO_BAD_HTTP_STATUS, try recovery first — unless the
+        // cause is an explicit remote resolution failure from YTPlayerUtils (which already
+        // ran its fallback chain and guest rotation).
+        if (!PlaybackErrorClassifier.hasRemoteResolutionFailure(error) &&
+            (error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+        ) {
             Timber.tag(TAG).d("IO error detected (${error.errorCode}), attempting recovery")
             errorRecovery.handleGenericIOError(mediaId)
             return
@@ -3745,6 +3749,13 @@ class MusicService :
                 errorRecovery.handleParsingError(mediaId)
             }
             PlaybackErrorType.Network -> handleNetworkPlaybackError()
+            PlaybackErrorType.BotDetection -> {
+                Timber.tag(TAG).w("Bot detection or rate-limit challenge for $mediaId; stopping without retry storm")
+                com.convx.music.utils.BotDetectionMitigator.recordBotChallenge()
+                mediaId?.let(errorRecovery::clearResolvedUrls)
+                scope.launch { runCatching { YTPlayerUtils.invalidatePoTokenSession() } }
+                errorRecovery.stopOnError()
+            }
             PlaybackErrorType.Other -> return false
         }
         return true
@@ -4229,6 +4240,7 @@ class MusicService :
                 mediaId.startsWith("/storage/")
             ) return
             if (bypassCacheForQualityChange.contains(mediaId)) return
+            if (mediaId in recentlyFailedSongs || com.convx.music.utils.BotDetectionMitigator.isRecentlyChallenged()) return
             scope.launch(Dispatchers.IO) {
                 val effKey = effectiveCacheKey(mediaId)
                 if (playerCache.isCached(effKey, 0, CHUNK_LENGTH)) return@launch
@@ -4262,6 +4274,7 @@ class MusicService :
                 mediaId.startsWith("file://") ||
                 mediaId.startsWith("/storage/")
             ) return
+            if (mediaId in recentlyFailedSongs || com.convx.music.utils.BotDetectionMitigator.isRecentlyChallenged()) return
             if (playerCache.isCached(mediaId, 0, HEAD_PREFETCH_BYTES)) return
             if (!headPrefetchInFlight.add(mediaId)) return
             scope.launch(Dispatchers.IO) {

@@ -34,7 +34,20 @@ class BotDetectionMitigatorTest {
     @Test
     fun `bot detection signatures are detected`() {
         assertTrue(BotDetectionMitigator.isBotDetectionError("Sign in to confirm you're not a bot"))
+        assertTrue(BotDetectionMitigator.isBotDetectionError("Stream was refused beyond YouTube's preview window; sign in to confirm that you're not a bot"))
+        assertTrue(BotDetectionMitigator.isBotDetectionError("LOGIN_REQUIRED"))
+        assertTrue(BotDetectionMitigator.isBotDetectionError("YouTube rate limit active; retry after 5000 ms"))
         assertTrue(BotDetectionMitigator.isBotDetectionError("Error 2000"))
+    }
+
+    @Test
+    fun `recordBotChallenge enables recent challenge backoff window`() {
+        BotDetectionMitigator.resetForTest()
+        assertFalse(BotDetectionMitigator.isRecentlyChallenged(nowNanos = 1_000_000_000L))
+        BotDetectionMitigator.recordBotChallenge(nowNanos = 1_000_000_000L)
+        assertTrue(BotDetectionMitigator.isRecentlyChallenged(nowNanos = 10_000_000_000L))
+        assertFalse(BotDetectionMitigator.isRecentlyChallenged(nowNanos = 40_000_000_000L))
+        BotDetectionMitigator.resetForTest()
     }
 
     @Test

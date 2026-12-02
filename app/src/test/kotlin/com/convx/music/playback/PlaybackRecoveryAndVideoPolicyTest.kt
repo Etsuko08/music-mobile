@@ -1,6 +1,11 @@
 package com.convx.music.playback
 
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import com.convx.music.ui.player.computeVideoSyncTargetMs
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,5 +40,65 @@ class PlaybackRecoveryAndVideoPolicyTest {
         assertTrue(shouldRestartAudioForVideoToggle(enabled = true, isAlternateAudio = true, inVideoModeAudio = false))
         assertFalse(shouldRestartAudioForVideoToggle(enabled = true, isAlternateAudio = true, inVideoModeAudio = true))
         assertTrue(shouldRestartAudioForVideoToggle(enabled = false, isAlternateAudio = true, inVideoModeAudio = true))
+    }
+
+    @Test
+    fun `video sync skips seeking once a shorter official video reaches STATE_ENDED`() {
+        assertNull(
+            computeVideoSyncTargetMs(
+                videoPlaybackState = Player.STATE_ENDED,
+                videoPositionMs = 180_000L,
+                videoDurationMs = 180_000L,
+                audioPositionMs = 195_000L,
+            )
+        )
+        // Scrubbing backward inside the video's duration should re-sync and resume.
+        assertEquals(
+            60_000L,
+            computeVideoSyncTargetMs(
+                videoPlaybackState = Player.STATE_ENDED,
+                videoPositionMs = 180_000L,
+                videoDurationMs = 180_000L,
+                audioPositionMs = 60_000L,
+            )
+        )
+    }
+
+    @Test
+    fun `video sync suppresses micro-seeks within drift threshold and ignores end tail`() {
+        assertNull(
+            computeVideoSyncTargetMs(
+                videoPlaybackState = Player.STATE_READY,
+                videoPositionMs = 10_000L,
+                videoDurationMs = 180_000L,
+                audioPositionMs = 10_700L,
+            )
+        )
+        assertEquals(
+            12_000L,
+            computeVideoSyncTargetMs(
+                videoPlaybackState = Player.STATE_READY,
+                videoPositionMs = 10_000L,
+                videoDurationMs = 180_000L,
+                audioPositionMs = 12_000L,
+            )
+        )
+        assertNull(
+            computeVideoSyncTargetMs(
+                videoPlaybackState = Player.STATE_READY,
+                videoPositionMs = 179_000L,
+                videoDurationMs = 180_000L,
+                audioPositionMs = 179_800L,
+            )
+        )
+        assertEquals(
+            15_000L,
+            computeVideoSyncTargetMs(
+                videoPlaybackState = Player.STATE_READY,
+                videoPositionMs = 10_000L,
+                videoDurationMs = C.TIME_UNSET,
+                audioPositionMs = 15_000L,
+            )
+        )
     }
 }

@@ -8,11 +8,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.convx.music.models.MediaMetadata
 import com.convx.music.playback.PlayerConnection
 import com.convx.music.playback.VideoStreamLookup
 import com.convx.music.utils.YTPlayerUtils
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /** The song/video choice for the classic cover, sharing V2's selection so both skins agree. */
 @Stable
@@ -79,8 +84,18 @@ internal fun rememberClassicVideo(
         isPlaying = isPlaying && !sheetCollapsed && watch,
         trackFadeMillis = 300,
         videoStream = stream.takeIf { watch },
-        videoStartPositionMs = connection.player.currentPosition,
+        videoStartPositionProvider = { connection.player.currentPosition },
     )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(controller, watch, stream?.videoId, sheetCollapsed, lifecycleOwner) {
+        if (!watch || stream == null || sheetCollapsed) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                controller.synchronizeTo(connection.player)
+                delay(500L)
+            }
+        }
+    }
     return ClassicVideo(
         watch = watch,
         canWatch = available != null && available?.songId == id,

@@ -239,11 +239,12 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
             .build()
         upstream.open(probe)
         opened = true
-        // A 206 probe reports the full length in Content-Range; a 200 probe
-        // (CDN ignored Range) reports it in Content-Length. Accept either.
-        val total = upstream.contentRangeLength() ?: upstream.contentLengthHeader()
+        val total = parseProbeTotalLength(
+            responseCode = (upstream as? HttpDataSource)?.responseCode,
+            responseHeaders = upstream.responseHeaders,
+        )
         closeUpstream()
-        total?.takeIf { it > 0L }
+        total
     } catch (error: Exception) {
         Timber.tag(TAG).d(error, "Could not verify resource length at $position")
         closeUpstream()
@@ -306,6 +307,29 @@ class ChunkedDataSource(private val upstream: DataSource) : DataSource {
 
 internal fun Uri.isGoogleVideoUrl(): Boolean =
     scheme == "https" && (host == "googlevideo.com" || host.orEmpty().endsWith(".googlevideo.com"))
+
+internal fun parseProbeTotalLength(
+    responseCode: Int?,
+    responseHeaders: Map<String, List<String>>,
+): Long? {
+    val hasContentRange = responseHeaders.entries
+        .any { it.key.equals("Content-Range", ignoreCase = true) && it.value.isNotEmpty() }
+    val contentRangeTotal = responseHeaders.entries
+        .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+        ?.value?.firstOrNull()?.substringAfterLast('/', "")?.trim()?.toLongOrNull()
+    val contentLength = responseHeaders.entries
+        .firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
+        ?.value?.firstOrNull()?.trim()?.toLongOrNull()
+    // A 206 probe reports full length in Content-Range; a 200 probe (CDN ignored Range)
+    // reports it in Content-Length. If HTTP 206 or Content-Range is present (e.g.
+    // `bytes 0-0/*`), never fall back to Content-Length (just the 1-byte probe slice).
+    val total = when {
+        responseCode == 206 || hasContentRange -> contentRangeTotal
+        responseCode == 200 -> contentLength ?: contentRangeTotal
+        else -> contentRangeTotal ?: contentLength?.takeIf { it > 1L }
+    }
+    return total?.takeIf { it > 0L }
+}
 
 @UnstableApi
 internal fun DataSource.contentRangeLength(): Long? = responseHeaders.entries
