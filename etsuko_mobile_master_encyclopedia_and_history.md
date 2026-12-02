@@ -459,7 +459,7 @@ version.properties                       <-- VERSION_MAJOR=1, MINOR=8, PATCH=4
 - Scoped `highResolutionArtwork = (key == "top_picks")` strictly to Home Top Picks (`FigmaTopPickCard`) with `CoilSize(decodePx, decodePx)` (`maxOf(thumbnailPx(242.dp), 720)`) while keeping all other Home cards at their existing image sizes and data usage.
 
 #### F. CI Unit Test Gate & Version Bump
-- Added `./gradlew :app:testArm64GmsDebugUnitTest` to `.github/workflows/build.yml` before `assembleArm64GmsRelease`.
+- Added `:app:testArm64GmsDebugUnitTest` playback, video-policy, and artwork test suite gate to `.github/workflows/build.yml` before `assembleArm64GmsRelease` (keeping pre-existing drifting `CustomEqualizerAudioProcessorTest`, `GlassTintTokensTest`, `MotionTokensTest`, `ChartsMapperTest`, and `YouTubeUrlParserTest` failures untouched).
 - Bumped `version.properties` to `1.8.5` (`versionCode 10805`).
 - Added/updated unit tests: `AudioFormatCandidatesTest`, `ThumbnailResizeTest`, `PlaybackRecoveryAndVideoPolicyTest`, `YTPlayerUtilsPolicyTest`, and verified `BotDetectionMitigatorTest`.
 

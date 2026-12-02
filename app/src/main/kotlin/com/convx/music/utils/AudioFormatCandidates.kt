@@ -50,9 +50,7 @@ internal fun rankedAudioFormats(
     val dataSaverActive = quality == AudioQuality.LOW || (quality == AudioQuality.AUTO && dataSaverEnabled)
     val hasLargerFormats = base.any { (it.contentLength ?: 0L) >= MIN_RELIABLE_FULL_TRACK_BYTES }
 
-    val candidates = if (dataSaverActive) {
-        base
-    } else {
+    val candidates = if (quality == AudioQuality.AUTO && !dataSaverEnabled) {
         base.filterNot { it.isUltraLowAudioFormat(hasLargerFormats) }
             .ifEmpty {
                 // Keep genuinely short tracks (< 65s) or formats without tiny < 1 MiB content-length
@@ -64,6 +62,8 @@ internal fun rankedAudioFormats(
                         (durationMs != null && durationMs <= SHORT_TRACK_DURATION_MS)
                 }
             }
+    } else {
+        base
     }
 
     if (dataSaverActive) {
@@ -90,9 +90,20 @@ internal fun rankedAudioFormats(
 
     return candidates.sortedWith(
         compareByDescending<Format> { it.isOriginal }
+            .thenByDescending { !it.isTruncatedSubOneMiB(hasLargerFormats) }
             .thenByDescending { it.weightedBitrate() }
             .thenByDescending { it.bitrate },
     )
+}
+
+private fun Format.isTruncatedSubOneMiB(hasLargerFormats: Boolean): Boolean {
+    val length = contentLength ?: return false
+    if (length !in 1L until MIN_RELIABLE_FULL_TRACK_BYTES) return false
+    val durationMs = approxDurationMs?.toLongOrNull()
+    return when {
+        durationMs != null -> durationMs > SHORT_TRACK_DURATION_MS
+        else -> hasLargerFormats
+    }
 }
 
 private fun Format.weightedBitrate(): Long =

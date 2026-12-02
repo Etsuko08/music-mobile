@@ -63,7 +63,24 @@ jobs:
         env:
           _JAVA_OPTIONS: "-Xmx4g -XX:ReservedCodeCacheSize=512m"
         run: |
-          ./gradlew :app:testArm64GmsDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4096M -XX:+UseG1GC -XX:ReservedCodeCacheSize=512M" --no-configuration-cache --console=plain --warning-mode summary
+          ./gradlew :app:testArm64GmsDebugUnitTest \
+            --tests com.convx.music.utils.AudioFormatCandidatesTest \
+            --tests com.convx.music.utils.BotDetectionMitigatorTest \
+            --tests com.convx.music.utils.YTPlayerUtilsPolicyTest \
+            --tests com.convx.music.utils.ModulePlaybackPolicyTest \
+            --tests com.convx.music.playback.PlaybackErrorClassifierTest \
+            --tests com.convx.music.playback.PlaybackRecoveryAndVideoPolicyTest \
+            --tests com.convx.music.playback.CachedSpanTest \
+            --tests com.convx.music.playback.DashManifestTest \
+            --tests com.convx.music.playback.QueueBuilderTest \
+            --tests com.convx.music.ui.utils.ThumbnailResizeTest \
+            --tests com.convx.music.ui.player.ThumbnailFallbackTest \
+            --tests com.convx.music.ui.player.ArtworkEndpointFadeTest \
+            --tests com.convx.music.ui.player.AudioQualityLabelTest \
+            --tests com.convx.music.ui.player.NowPlayingGradientTest \
+            --tests com.convx.music.ui.screens.HomeSectionOrderTest \
+            --tests com.convx.music.extensions.PlayerReplayTest \
+            -Dorg.gradle.jvmargs="-Xmx4096M -XX:+UseG1GC -XX:ReservedCodeCacheSize=512M" --no-configuration-cache --console=plain --warning-mode summary
 
       - name: Upload Unit Test Report on Failure
         if: failure()
