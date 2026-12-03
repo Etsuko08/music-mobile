@@ -31,13 +31,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.crossfade
+import coil3.size.Size as CoilSize
 import com.convx.music.ui.theme.rememberArtworkTint
 import com.convx.music.ui.utils.combinedBounceClick
+import com.convx.music.ui.utils.resizeHighResArtworkUrl
 
 /** Square artwork edge. The card is this wide; one page of the spotlight row. */
 val SpotlightCardArtworkSize = 240.dp
@@ -87,13 +93,34 @@ fun SpotlightCard(
     collageUrls: List<String> = emptyList(),
 ) {
     val isCollage = collageUrls.size >= 2
-    val tints = rememberArtworkTint(collageUrls.firstOrNull() ?: thumbnailUrl)
+    val context = LocalContext.current
+    val decodePx = maxOf(thumbnailPx(artworkSize), 1000)
+    val resolvedThumbnailUrl = remember(thumbnailUrl, decodePx) {
+        resizeHighResArtworkUrl(thumbnailUrl, decodePx)
+    }
+    val resolvedCollageUrls = remember(collageUrls, decodePx) {
+        if (isCollage) {
+            collageUrls.mapNotNull { resizeHighResArtworkUrl(it, maxOf(decodePx / 2, 720)) }
+        } else emptyList()
+    }
+    val tints = rememberArtworkTint(resolvedCollageUrls.firstOrNull() ?: resolvedThumbnailUrl)
     // Well short of black: the card colour still has to read as the artwork colour
     // where the reflection fades out over it.
     val cardColor = remember(tints) {
         lerp(tints.firstOrNull() ?: Color.Black, Color.Black, 0.48f)
     }
     val reflectionsSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isCollage
+    val artworkRequest = remember(resolvedThumbnailUrl, decodePx) {
+        ImageRequest.Builder(context)
+            .data(resolvedThumbnailUrl)
+            .apply {
+                resolvedThumbnailUrl?.let(::diskCacheKey)
+                size(CoilSize(decodePx, decodePx))
+                allowHardware(true)
+            }
+            .crossfade(false)
+            .build()
+    }
 
     val cardShape = rememberHomeCardShape()
     Box(
@@ -107,7 +134,9 @@ fun SpotlightCard(
     ) {
         if (isCollage) {
             ChartCollageArt(
-                urls = collageUrls,
+                urls = resolvedCollageUrls.ifEmpty { collageUrls },
+                cellPx = maxOf(thumbnailPx(artworkSize / 2), 720),
+                cellDp = artworkSize / 2,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .size(artworkSize),
@@ -116,10 +145,10 @@ fun SpotlightCard(
             // A 16:9 video frame centre-cropped into this square loses over 40% of the image
             // (titles, faces). Wide art is shown whole instead, over a blurred copy of
             // itself so the square still reads as filled. Square album art is unchanged.
-            var wideArt by remember(thumbnailUrl) { mutableStateOf(false) }
+            var wideArt by remember(resolvedThumbnailUrl) { mutableStateOf(false) }
             if (wideArt) {
                 BlurredBackdropImage(
-                    model = thumbnailUrl,
+                    model = resolvedThumbnailUrl,
                     screenBlurRadiusDp = ReflectionBlurRadius.value *
                         (LocalConfiguration.current.screenWidthDp / artworkSize.value),
                     contentScale = ContentScale.Crop,
@@ -129,7 +158,7 @@ fun SpotlightCard(
                 )
             }
             AsyncImage(
-                model = thumbnailUrl,
+                model = artworkRequest,
                 contentDescription = null,
                 contentScale = if (wideArt) ContentScale.Fit else ContentScale.Crop,
                 onSuccess = { state ->
@@ -144,7 +173,7 @@ fun SpotlightCard(
 
         if (reflectionsSupported) {
             SpotlightReflection(
-                thumbnailUrl = thumbnailUrl,
+                thumbnailUrl = resolvedThumbnailUrl,
                 artworkSize = artworkSize,
             )
         }
@@ -182,17 +211,64 @@ fun SpotlightCard(
  * repeating the last one rather than leaving a cell blank.
  */
 @Composable
-private fun ChartCollageArt(urls: List<String>, modifier: Modifier = Modifier) {
+private fun ChartCollageArt(
+    urls: List<String>,
+    cellPx: Int,
+    cellDp: Dp,
+    modifier: Modifier = Modifier,
+) {
     val cells = remember(urls) { List(4) { i -> urls.getOrNull(i) ?: urls.last() } }
     Column(modifier = modifier) {
         Row(modifier = Modifier.weight(1f)) {
-            AsyncImage(cells[0], null, Modifier.weight(1f).fillMaxSize(), contentScale = ContentScale.Crop)
-            AsyncImage(cells[1], null, Modifier.weight(1f).fillMaxSize(), contentScale = ContentScale.Crop)
+            ChartCollageCell(cells[0], cellPx, cellDp, Modifier.weight(1f).fillMaxSize())
+            ChartCollageCell(cells[1], cellPx, cellDp, Modifier.weight(1f).fillMaxSize())
         }
         Row(modifier = Modifier.weight(1f)) {
-            AsyncImage(cells[2], null, Modifier.weight(1f).fillMaxSize(), contentScale = ContentScale.Crop)
-            AsyncImage(cells[3], null, Modifier.weight(1f).fillMaxSize(), contentScale = ContentScale.Crop)
+            ChartCollageCell(cells[2], cellPx, cellDp, Modifier.weight(1f).fillMaxSize())
+            ChartCollageCell(cells[3], cellPx, cellDp, Modifier.weight(1f).fillMaxSize())
         }
+    }
+}
+
+@Composable
+private fun ChartCollageCell(
+    url: String,
+    cellPx: Int,
+    cellDp: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val request = remember(url, cellPx) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .diskCacheKey(url)
+            .size(CoilSize(cellPx, cellPx))
+            .allowHardware(true)
+            .crossfade(false)
+            .build()
+    }
+    var wideArt by remember(url) { mutableStateOf(false) }
+    val blurRadius = ReflectionBlurRadius.value * (LocalConfiguration.current.screenWidthDp / cellDp.value)
+    Box(modifier = modifier) {
+        if (wideArt) {
+            BlurredBackdropImage(
+                model = url,
+                screenBlurRadiusDp = blurRadius,
+                decodeSize = 120,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            contentScale = if (wideArt) ContentScale.Fit else ContentScale.Crop,
+            onSuccess = { state ->
+                val image = state.result.image
+                wideArt = image.width > image.height * WideArtRatio
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

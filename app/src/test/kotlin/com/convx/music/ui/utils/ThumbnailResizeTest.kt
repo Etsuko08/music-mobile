@@ -44,11 +44,11 @@ class ThumbnailResizeTest {
     }
 
     @Test
-    fun `google artwork updates dimensions without changing its format`() {
+    fun `google artwork updates dimensions and drops smart-crop -p zoom`() {
         val url = "https://lh3.googleusercontent.com/a-/image=w100-h100-p-l90-rj"
 
         assertEquals(
-            "https://lh3.googleusercontent.com/a-/image=w200-h300-p-l90-rj",
+            "https://lh3.googleusercontent.com/a-/image=w200-h300-l90-rj",
             url.resize(200, 300),
         )
     }
@@ -74,7 +74,7 @@ class ThumbnailResizeTest {
     }
 
     @Test
-    fun `top picks artwork upgrades signed ytimg webp and small googleuser urls cleanly`() {
+    fun `top picks and high-res card artwork upgrades ytimg webp and googleuser urls without -p zoom`() {
         assertEquals(
             "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
             resizeTopPickArtworkUrl(
@@ -83,12 +83,16 @@ class ThumbnailResizeTest {
             ),
         )
         assertEquals(
-            "https://lh3.googleusercontent.com/abc123=w1000-h1000-p-l90-rj",
+            "https://lh3.googleusercontent.com/abc123=w1000-h1000-l90-rj",
             resizeTopPickArtworkUrl("https://lh3.googleusercontent.com/abc123=s120-c-k-c0x00ffffff-no-rj", 1000),
         )
         assertEquals(
-            "https://lh3.googleusercontent.com/abc123=w1000-h1000-p-l90-rj",
-            resizeTopPickArtworkUrl("https://lh3.googleusercontent.com/abc123=w226-h226-l90-rj", 1000),
+            "https://lh3.googleusercontent.com/abc123=w1000-h1000-l90-rj",
+            resizeTopPickArtworkUrl("https://lh3.googleusercontent.com/abc123=w226-h226-p-l90-rj", 1000),
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc123=w720-h720-l90-rj",
+            resizeHighResArtworkUrl("https://lh3.googleusercontent.com/abc123=w226-h226-p-l90-rj", 462),
         )
     }
 }

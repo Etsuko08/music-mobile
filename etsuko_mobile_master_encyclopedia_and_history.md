@@ -481,3 +481,35 @@ version.properties                       <-- VERSION_MAJOR=1, MINOR=8, PATCH=4
 ### Commit & Verification Branch
 - **Branch:** `fix/v1.8.5-playback-video-toppicks`
 - **Version:** `v1.8.5` (`VERSION_PATCH=5`)
+
+---
+
+## 10. Version `v1.8.6` Overhaul — Clean-Install Audio Fix, Full-Volume DJ/EQ Clarity, Un-Zoomed 16:9 Artwork & Card Alignment
+
+### Problem Summary (Reported After `v1.8.5`)
+1. **Clean-install jammed radio-static stuttering:** Updating over an older install played cleanly, whereas uninstalling and reinstalling `v1.8.5` fresh caused songs to produce a jammed radio-static stuttering sound and stall.
+2. **Loudness & max-volume DJ/EQ distortion:** Positive OS `LoudnessEnhancer` boosts (`+300 mB`) on quiet tracks, missing `LoudnessEnhancer` tracking on `sparePlayer`, and hard PCM clamping / unscaled dual-player overlap during DJ mixes degraded clarity at full volume.
+3. **Zoomed 16:9 covers & misaligned Home cards:** Google CDN `-p` smart-crop flags and `ContentScale.Crop` zoomed 16:9 artwork inside square slots; `FigmaTopPickCard` had a sharp horizontal footer seam and vertically centered titles that jumped between 1/2/3-line cards; Home hero/Most Played/Local rails used `16.dp` / `10.dp` instead of `20.dp` / `14.dp`; and big tabs (Discover, Explore, Community, Hero, Most Played, Collage, shelf cards) decoded low-resolution thumbnails.
+
+### Technical Root Causes & Fixes (`v1.8.6`)
+
+#### A. Clean-Install `MediaCodec` Buffer Aliasing Fix (All 10 PCM `AudioProcessor`s)
+- **Root Cause:** In `v1.8.5`, idle PCM processors returned `inputBuffer.slice()` and advanced `inputBuffer.position(inputBuffer.limit())`. Under clean-install defaults (EQ, Spatial, Vocal Suppression, DJ, and Offload all off), all 10 active processors in `DefaultAudioSink`'s `AudioProcessingPipeline` were idle simultaneously. `DefaultAudioSink.handleBuffer()` saw `!inputBuffer.hasRemaining()` and returned `true`, causing `MediaCodecAudioRenderer` to immediately call `codec.releaseOutputBuffer()` while `DefaultAudioSink` was still streaming that exact `ByteBuffer` to `AudioTrack` (`WRITE_NON_BLOCKING`), corrupting PCM frames with overwritten decoder memory.
+- **Fix:** Removed `inputBuffer.slice()` pass-throughs across all 10 processors (`CustomEqualizerAudioProcessor`, `SilenceDetectorAudioProcessor`, `LosslessStallWatchdogAudioProcessor`, `TrackAnalyzerAudioProcessor`, `SpatialAudioProcessor`, `VocalSuppressionAudioProcessor`, `DjFilterAudioProcessor`, `DjTailAudioProcessor`, `DelayAudioProcessor`, `DjAmbienceAudioProcessor`), copying into each processor's reusable owned `DirectByteBuffer` via `replaceOutputBuffer(...)` while preserving lazy allocation of heavy DSP buffers.
+
+#### B. Negative-Only Loudness Normalization, `sparePlayer` Parity, Soft-Limiter & DJ Headroom Scaling
+- **`MusicService.kt` (`AudioEffectsChain`, `computeNormalizationGainMb`):** Capped `LoudnessEnhancer` to negative-only attenuation (`-1500..0` mB, disabling the OS effect whenever gain >= 0), tracked `LoudnessEnhancer` per `audioSessionId` across both `player` and `sparePlayer` (updating on standby prepare, `FormatEntity` upsert, and `adoptPlayer()`), and disabled normalization during `BitPerfect` mode.
+- **`PcmLimiter.kt` & DSP Chain:** Added shared smooth `tanh` soft-knee peak limiter above `0.90` (`PcmLimiter`) across `CustomEqualizerAudioProcessor`, `SpatialAudioProcessor`, `VocalSuppressionAudioProcessor`, `DjFilterAudioProcessor`, `DjTailAudioProcessor`, `DelayAudioProcessor`, and `DjAmbienceAudioProcessor`. Added DJ wet/dry headroom scaling in `DelayAudioProcessor`, `DjAmbienceAudioProcessor`, `DjEngine`, and dual-player overlap dip scaling in `CrossfadeController` so full-volume DJ mixes stay crisp without OS mixer clipping.
+
+#### C. Un-Zoomed 16:9 Artwork, Card Alignment, Feathered Footer & Big-Tab High-Res Upgrades
+- **`YouTubeUtils.kt`:** Dropped Google CDN `-p` smart-crop zoom from both `String.resize()` and `resizeHighResArtworkUrl()` (with `resizeTopPickArtworkUrl` delegating to it), and stripped `?sqp=` pins on `i.ytimg.com` `vi`/`vi_webp` URLs in `resize()`.
+- **`HomeFigmaContent.kt`, `HomeFeedSections.kt`, `HomeLocalContent.kt`, `HomeScreen.kt`:** Aligned Top Picks header/cards, `HomeSignInCard`, Most Played (`topSongsSection`), `RemoteShelfStyle.Hero`, `localSongShelf`, `moodAndGenresSection`, and `wrapped_card` flush to `AppPage.Gutter` (`20.dp`) and `AppPage.HeroCardGap` (`14.dp`). Updated `FigmaTopPickCard` to default `highResolutionArtwork = true`, fit wide 16:9 covers (`width > height * 1.15f`) over `BlurredBackdropImage`, feather the frosted footer upward (`112.dp` `DstIn` gradient mask + card rim + tinted background) to remove the hard horizontal seam, and use fixed-top title alignment inside the `81.dp` footer.
+- **Big Tabs & Cards (`SpotlightCard.kt`, `HomeShelf.kt`, `HomeHeroCard.kt`, `YouTubeBrowseScreen.kt`, `ItemThumbnails.kt`, `PlaylistItems.kt`):** Upgraded Discover (`SpotlightCard`), Chart Collage (`ChartCollageArt`), Community & Home shelf cards (`HomeShelfCardBody`), Hero (`HomeHeroCard`), Explore & Browse (`EditorialCard`, `ShelfCard`), large grid tiles (`ItemThumbnail`), and playlist collages (`PlaylistThumbnail`) to high-res un-cropped artwork with 16:9 `BlurredBackdropImage` + `ContentScale.Fit` handling.
+
+#### D. Version Bump & CI Test Gate
+- Bumped `version.properties` to `1.8.6` (`versionCode 10806`).
+- Updated `ThumbnailResizeTest` (verifying `-p` removal) and added `PcmAudioClarityAndOwnershipTest` + `LoudnessNormalizationPolicyTest` to `.github/workflows/build.yml`.
+
+### Commit & Verification Branch
+- **Branch:** `fix/v1.8.6-audio-clarity-cards`
+- **Version:** `v1.8.6` (`VERSION_PATCH=6`)

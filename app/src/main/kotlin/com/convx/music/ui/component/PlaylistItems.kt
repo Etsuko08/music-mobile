@@ -51,6 +51,7 @@ import com.convx.music.ui.ios.compat.LocalContentColor
 import com.convx.music.ui.ios.compat.Text
 import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.utils.resize
+import com.convx.music.ui.utils.resizeHighResArtworkUrl
 import com.convx.music.ui.utils.sharedArtworkSource
 import com.convx.music.ui.utils.sharedTitleSource
 import kotlinx.coroutines.Dispatchers
@@ -338,6 +339,8 @@ fun PlaylistThumbnail(
     // The real on-screen size, not a flat constant -- [size] is however big this
     // particular caller actually draws the tile, quartered tiles included.
     val targetPx = thumbnailPx(size)
+    val isLargeTile = targetPx >= 300
+    val decodePx = if (isLargeTile) maxOf(targetPx, 720) else targetPx
 
     when (thumbnails.size) {
         0 -> Box(
@@ -353,8 +356,12 @@ fun PlaylistThumbnail(
             onSuccess = com.convx.music.ui.utils.sharedArtworkImageListener(
                 com.convx.music.ui.utils.rememberArtworkSourceOwner(), thumbnails[0],
             ),
-            model = remember(thumbnails, targetPx) {
-                val resolvedUrl = thumbnails[0].resize(targetPx, targetPx)
+            model = remember(thumbnails, decodePx, isLargeTile) {
+                val resolvedUrl = if (isLargeTile) {
+                    resizeHighResArtworkUrl(thumbnails[0], decodePx)
+                } else {
+                    thumbnails[0].resize(decodePx, decodePx)
+                }
                 ImageRequest.Builder(context)
                     .data(resolvedUrl)
                     // See ItemThumbnail: keyed on the resolved URL so this decode
@@ -386,8 +393,13 @@ fun PlaylistThumbnail(
                 Alignment.BottomEnd
             ).fastForEachIndexed { index, alignment ->
                 AsyncImage(
-                    model = remember(thumbnails, index, targetPx) {
-                        val resolvedUrl = thumbnails.getOrNull(index)?.resize(targetPx, targetPx)
+                    model = remember(thumbnails, index, decodePx, isLargeTile) {
+                        val raw = thumbnails.getOrNull(index)
+                        val resolvedUrl = if (isLargeTile) {
+                            resizeHighResArtworkUrl(raw, decodePx)
+                        } else {
+                            raw?.resize(decodePx, decodePx)
+                        }
                         ImageRequest.Builder(context)
                             .data(resolvedUrl)
                             .diskCacheKey(resolvedUrl)

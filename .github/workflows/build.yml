@@ -79,11 +79,13 @@ jobs:
             --tests com.convx.music.utils.ModulePlaybackPolicyTest \
             --tests com.convx.music.playback.PlaybackErrorClassifierTest \
             --tests com.convx.music.playback.PlaybackRecoveryAndVideoPolicyTest \
+            --tests com.convx.music.playback.LoudnessNormalizationPolicyTest \
             --tests com.convx.music.playback.ChunkedDataSourceTest \
             --tests com.convx.music.playback.CachedSpanTest \
             --tests com.convx.music.playback.DashManifestTest \
             --tests com.convx.music.playback.QueueBuilderTest \
             --tests com.convx.music.playback.audio.DjModuleAudioTest \
+            --tests com.convx.music.playback.audio.PcmAudioClarityAndOwnershipTest \
             --tests com.convx.music.playback.audio.SpatialAudioProcessorTest \
             --tests com.convx.music.playback.audio.VocalSuppressionAudioProcessorTest \
             --tests com.convx.music.ui.utils.ThumbnailResizeTest \
@@ -136,7 +138,7 @@ jobs:
             APK_SIZE_MB=$((APK_SIZE / 1048576))
             echo "APK: $APK_PATH ($APK_SIZE_MB MB) as $TAG"
 
-            NOTES="Etsuko Mobile v${VERSION_NAME} - Cross-device playback stability, bot-loop recovery, smooth Video Mode, and crisp Top Picks artwork: resolves guest 'confirm you're not a bot' retry storms and Video-to-Music lockouts by preventing ResolvingMediaSource remote errors from triggering 4x IO retry loops, invalidating PoToken sessions on bot challenges, adding cache-busted visitorData rotation with short bot-challenge cooldowns, breaking early on 429 rate limits, and pausing background prefetch during bot backoff; fixes Video Mode transport headers (VISIONOS & ANDROID_VR_*), adds IPv4-first DNS, chunked googlevideo streaming, LRU disk caching, fast buffer tuning, non-blocking transitions, and OMV end-sync guards while removing fullscreen backdrop capture overhead; eliminates 1-byte Content-Range wildcard truncation in ChunkedDataSource; makes idle DJ/spatial/vocal PCM processors zero-copy; keeps HIGH/AUTO audio reliability and final-25% end recovery; and upgrades Top Picks artwork exclusively without increasing Home data usage."
+            NOTES="Etsuko Mobile v${VERSION_NAME} - Clean-install audio stability, crisp full-volume DJ & EQ clarity, un-zoomed 16:9 artwork, and aligned Home/Discover/Explore cards: eliminates decoder buffer aliasing in idle PCM processors that caused jammed radio-static stuttering on fresh installs; caps LoudnessEnhancer to negative-only attenuation up to 0 dB across both active and standby players with smooth soft-limiting and DJ mix headroom scaling; fits wide 16:9 covers over matching blurred backdrops and drops Google CDN smart-crop (-p) zoom; aligns all Home hero/rail headers and cards flush to the 20dp gutter (14dp spacing) with feathered card footers and fixed-top title baselines; and upgrades Discover, Explore, Community, Hero, Most Played, Collage, and shelf cards to crisp high-res artwork."
             gh release create "$TAG" "etsuko-mobile.apk" \
               --repo "${{ github.repository }}" \
               --title "Etsuko Mobile $TAG" \

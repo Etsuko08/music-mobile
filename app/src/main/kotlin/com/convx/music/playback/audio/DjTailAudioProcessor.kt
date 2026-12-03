@@ -31,7 +31,6 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
     private var readPosition = 0.0
     private var tapeRate = 1.0
     private var tapeDecayPerFrame = 0.0
-    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     fun startTapeStop(durationMs: Long) {
         if (sampleRate <= 0 || channels <= 0) return
@@ -59,18 +58,17 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         ring = ShortArray(0)
         writeFrame = 0
         mode = Mode.OFF
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         return inputAudioFormat
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0 || channels == 0) return
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
         if (mode == Mode.OFF) {
-            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(remaining).order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
 
@@ -83,15 +81,6 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         brake(inputBuffer, output, frameCount)
         output.flip()
     }
-
-    override fun getOutput(): ByteBuffer {
-        val processed = super.getOutput()
-        val borrowed = borrowedOutput
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
-        return if (borrowed.hasRemaining()) borrowed else processed
-    }
-
-    override fun isEnded(): Boolean = super.isEnded() && !borrowedOutput.hasRemaining()
 
     private fun brake(input: ByteBuffer, output: ByteBuffer, frameCount: Int) {
         repeat(frameCount) {
@@ -113,7 +102,7 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
                 val a = ring[frameA * channels + channel].toDouble()
                 val b = ring[frameB * channels + channel].toDouble()
                 val interpolated = a + (b - a) * fraction
-                output.putShort(interpolated.coerceIn(MIN_SAMPLE, MAX_SAMPLE).toInt().toShort())
+                output.putShort(PcmLimiter.softLimitPcm16(interpolated))
             }
             readPosition += tapeRate
             tapeRate = (tapeRate - tapeDecayPerFrame).coerceAtLeast(0.0)
@@ -123,7 +112,6 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         mode = Mode.OFF
         writeFrame = 0
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         if (ring.isNotEmpty()) ring.fill(0)
     }
 
@@ -133,7 +121,6 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         sampleRate = 0
         ring = ShortArray(0)
         ringFrames = 0
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     companion object {

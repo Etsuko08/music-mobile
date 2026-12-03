@@ -5,11 +5,11 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.convx.music.eq.data.ParametricEQ
 import com.convx.music.eq.data.ParametricEQBand
+import com.convx.music.playback.audio.PcmLimiter
 import timber.log.Timber
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.pow
-import kotlin.math.tanh
 
 /**
  * Custom audio processor for ExoPlayer that applies parametric EQ using biquad filters
@@ -139,8 +139,13 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
         if (forceBypass || !equalizerEnabled || channelCount !in 1..2 ||
             encoding != C.ENCODING_PCM_16BIT || (filters.isEmpty() && preampGain == 1.0)
         ) {
-            outputBuffer = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            // Copy into an owned buffer so MediaCodec can release inputBuffer immediately
+            // without corrupting audio still queued in DefaultAudioSink.
+            val passthroughOrder = inputBuffer.order()
+            val out = replaceOutputBuffer(inputSize)
+            out.order(passthroughOrder)
+            out.put(inputBuffer)
+            out.flip()
             return
         }
         val output = replaceOutputBuffer(inputSize)
@@ -159,18 +164,8 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
         return outputBuffer
     }
 
-    /** Softens peaks above 0.9 without changing quieter samples. */
-    private fun softClip(x: Double): Double {
-        val threshold = 0.9
-        return when {
-            x > threshold -> threshold + (1 - threshold) * tanh((x - threshold) / (1 - threshold))
-            x < -threshold -> -(threshold + (1 - threshold) * tanh((-x - threshold) / (1 - threshold)))
-            else -> x
-        }
-    }
-
     private fun toPcm16Sample(sample: Double): Short =
-        (softClip(sample) * 32768.0).coerceIn(-32768.0, 32767.0).toInt().toShort()
+        PcmLimiter.softLimitPcm16(sample * 32768.0)
 
     private fun processAudioBuffer16Bit(input: ByteBuffer, output: ByteBuffer) {
         val frames = input.remaining() / (Short.SIZE_BYTES * channelCount)

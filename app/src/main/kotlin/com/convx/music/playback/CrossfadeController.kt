@@ -46,6 +46,7 @@ class CrossfadeController(
     private val analysisRunningFor: (MediaItem) -> Boolean = { false },
     private val djEngine: com.convx.music.playback.dj.DjEngine? = null,
     private val warmUpcoming: () -> Unit = {},
+    private val onStandbyPrepared: () -> Unit = {},
 ) {
 
     private enum class Phase {
@@ -462,6 +463,7 @@ class CrossfadeController(
         into.setMediaItems(items, nextIndex, incomingCueTimeMs)
         into.playWhenReady = false
         into.prepare()
+        onStandbyPrepared()
 
         phase = Phase.ARMING
         return true
@@ -534,8 +536,14 @@ class CrossfadeController(
         val elapsedMs = (incomingPlayer.currentPosition - incomingCueTimeMs).coerceAtLeast(0L)
         val fadeProgress = (elapsedMs.toFloat() / fadeDurationMs).coerceIn(0f, 1f)
 
-        incomingPlayer.volume = riseGain(fadeProgress)
-        outgoingPlayer.volume = if (djEngine?.holdsTail == true) 1f else fallGain(fadeProgress)
+        val clampedProgress = fadeProgress.coerceIn(0f, 1f)
+        incomingPlayer.volume = riseGain(clampedProgress)
+        outgoingPlayer.volume = if (djEngine?.holdsTail == true) {
+            // Keep tail audible while preserving AudioFlinger headroom as incoming reaches full scale.
+            (0.78f * (1f - 0.30f * clampedProgress)).coerceIn(0f, 1f)
+        } else {
+            fallGain(clampedProgress)
+        }
         rideFilters(fadeProgress)
         djEngine?.driveTransitionEffects(outgoingPlayer, incomingPlayer, fadeProgress)
         recoverTempo(incomingPlayer, fadeProgress)
@@ -737,14 +745,22 @@ class CrossfadeController(
             incomingPlaybackRate != 1.0
         )
 
-    private fun riseGain(progress: Float): Float =
-        sin(progress.coerceIn(0f, 1f) * PI.toFloat() / 2f)
+    private fun overlapHeadroomScale(progress: Float): Float =
+        1f - OVERLAP_HEADROOM_DIP * sin(progress.coerceIn(0f, 1f) * PI.toFloat())
 
-    private fun fallGain(progress: Float): Float =
-        cos(progress.coerceIn(0f, 1f) * PI.toFloat() / 2f)
+    private fun riseGain(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return sin(p * PI.toFloat() / 2f) * overlapHeadroomScale(p)
+    }
+
+    private fun fallGain(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return cos(p * PI.toFloat() / 2f) * overlapHeadroomScale(p)
+    }
 
     private companion object {
         const val TAG = "ConvxCrossfade"
+        const val OVERLAP_HEADROOM_DIP = 0.24f
 
         const val DEFAULT_SMART_FALLBACK_SECONDS = 6.0
 

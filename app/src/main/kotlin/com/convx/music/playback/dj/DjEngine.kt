@@ -454,9 +454,9 @@ class DjEngine(
         if (activeStyle in TailStyles) delays[outgoing]?.dryLevel = cos(position * (PI / 2)).toFloat()
         filters[incoming]?.pan = orbitPan(position)
         val wash = (position / WASH_PEAK_AT).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        ambience[outgoing]?.wetMix = wash * if (activeStyle == TransitionStyle.REVERB_BLOOM) 0.5f else 0.15f
+        ambience[outgoing]?.wetMix = wash * if (activeStyle == TransitionStyle.REVERB_BLOOM) 0.38f else 0.12f
         if (activeStyle != TransitionStyle.ECHO_FREEZE) {
-            delays[outgoing]?.wetMix = wash * if (activeStyle == TransitionStyle.DELAY_BLEND) 0.45f else 0.12f
+            delays[outgoing]?.wetMix = wash * if (activeStyle == TransitionStyle.DELAY_BLEND) 0.35f else 0.10f
         }
         if (activeStyle == TransitionStyle.ECHO_FREEZE && !echoFrozen && position >= ECHO_FREEZE_AT) {
             delays[outgoing]?.frozen = true

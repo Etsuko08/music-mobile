@@ -50,7 +50,6 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     private var lowpassLeft = 0f
     private var lowpassRight = 0f
     private var processingActive = false
-    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     /** Unsupported formats bypass the effect without failing playback. */
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -74,7 +73,6 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
         lowpassLeft = 0f
         lowpassRight = 0f
         processingActive = false
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     private fun ensureDelayAllocated() {
@@ -98,22 +96,23 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
         val byteCount = inputBuffer.remaining()
         if (byteCount == 0) return
         val frameCount = byteCount / BYTES_PER_FRAME
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
         if (!enabled || inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount != 2 ||
             inputAudioFormat.encoding != C.ENCODING_PCM_16BIT
         ) {
             // Do not replay crossfeed from a previous enabled interval.
             if (processingActive) onFlush()
-            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(byteCount).order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
 
         ensureDelayAllocated()
         if (delayLeft.isEmpty()) {
-            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(byteCount).order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
 
@@ -151,17 +150,8 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
         outputBuffer.flip()
     }
 
-    override fun getOutput(): ByteBuffer {
-        val processed = super.getOutput()
-        val borrowed = borrowedOutput
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
-        return if (borrowed.hasRemaining()) borrowed else processed
-    }
-
-    override fun isEnded(): Boolean = super.isEnded() && !borrowedOutput.hasRemaining()
-
     private fun clampToShort(value: Float): Short =
-        value.coerceIn(Short.MIN_VALUE.toFloat(), Short.MAX_VALUE.toFloat()).toInt().toShort()
+        PcmLimiter.softLimitPcm16(value.toDouble())
 
     private companion object {
         const val BYTES_PER_FRAME = 4 // stereo, 16-bit

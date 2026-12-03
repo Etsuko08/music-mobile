@@ -29,6 +29,7 @@ class TrackAnalyzerAudioProcessor(
     private var mediaId: String? = null
     private var startPositionMs = 0L
     private var processedFrames = 0L
+    private var processingBuffer = AudioProcessor.EMPTY_BUFFER
     private var outputBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
 
@@ -107,6 +108,7 @@ class TrackAnalyzerAudioProcessor(
     override fun queueInput(inputBuffer: ByteBuffer) {
         val byteCount = inputBuffer.remaining()
         if (byteCount == 0) return
+        val originalOrder = inputBuffer.order()
         val enabled = analysisEnabled()
         val ready = synchronized(lock) {
             if (enabled && run == null && supports(format)) {
@@ -121,8 +123,10 @@ class TrackAnalyzerAudioProcessor(
             if (format.bytesPerFrame > 0) processedFrames += byteCount / format.bytesPerFrame
             analysisReady
         }
-        outputBuffer = inputBuffer.slice().order(ByteOrder.nativeOrder())
-        inputBuffer.position(inputBuffer.limit())
+        val out = replaceOutputBuffer(byteCount)
+        out.order(originalOrder)
+        out.put(inputBuffer)
+        out.flip()
         if (ready) onAnalysisReady()
     }
 
@@ -218,6 +222,7 @@ class TrackAnalyzerAudioProcessor(
     @Deprecated("Deprecated in AudioProcessor")
     override fun reset() {
         outputBuffer = AudioProcessor.EMPTY_BUFFER
+        processingBuffer = AudioProcessor.EMPTY_BUFFER
         inputEnded = false
         synchronized(lock) {
             format = AudioProcessor.AudioFormat.NOT_SET
@@ -226,6 +231,16 @@ class TrackAnalyzerAudioProcessor(
             mediaId = null
             beginAnalysis()
         }
+    }
+
+    private fun replaceOutputBuffer(size: Int): ByteBuffer {
+        if (processingBuffer.capacity() < size) {
+            processingBuffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+        } else {
+            processingBuffer.clear()
+        }
+        outputBuffer = processingBuffer
+        return outputBuffer
     }
 
     private companion object {

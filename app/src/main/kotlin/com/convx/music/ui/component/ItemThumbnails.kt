@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -34,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -52,6 +55,7 @@ import com.convx.music.ui.ios.compat.AppTheme
 import com.convx.music.ui.ios.compat.Icon
 import com.convx.music.ui.ios.compat.Text
 import com.convx.music.ui.utils.resize
+import com.convx.music.ui.utils.resizeHighResArtworkUrl
 import com.convx.music.ui.utils.sharedArtworkSource
 import kotlinx.coroutines.flow.first
 
@@ -131,17 +135,21 @@ fun ItemThumbnail(
     val cropAlbumArt = forceContentScale == ContentScale.Crop || (forceContentScale == null && cropAlbumArtPref)
     val context = LocalContext.current
     val actualTargetSizePx = targetSizePx
-    val displayUrl = com.convx.music.utils.rememberAppleArtworkUrl(appleArtQuery, thumbnailUrl, actualTargetSizePx)
+    val isGridOrLargeTile = actualTargetSizePx >= 300
+    val decodePx = if (isGridOrLargeTile) maxOf(actualTargetSizePx, 720) else actualTargetSizePx
+    val displayUrl = com.convx.music.utils.rememberAppleArtworkUrl(appleArtQuery, thumbnailUrl, decodePx)
+    val resolvedUrl = remember(displayUrl, decodePx, isGridOrLargeTile) {
+        if (isGridOrLargeTile) resizeHighResArtworkUrl(displayUrl, decodePx) else displayUrl?.resize(decodePx, decodePx)
+    }
     val artworkOwner = com.convx.music.ui.utils.rememberArtworkSourceOwner()
     val imageListener = com.convx.music.ui.utils.sharedArtworkImageListener(artworkOwner, displayUrl)
-    val imageRequest = remember(displayUrl, actualTargetSizePx) {
-        val resolvedUrl = displayUrl?.resize(actualTargetSizePx, actualTargetSizePx)
+    val imageRequest = remember(resolvedUrl, decodePx) {
         ImageRequest.Builder(context)
             .data(resolvedUrl)
             // Key by the resolved URL so each quality tier caches its own image size.
             // Offline misses are possible when this exact resized URL was never fetched.
             .diskCacheKey(resolvedUrl)
-            .size(CoilSize(actualTargetSizePx, actualTargetSizePx))
+            .size(CoilSize(decodePx, decodePx))
             .allowHardware(true)
             .bitmapConfig(android.graphics.Bitmap.Config.HARDWARE)
             .crossfade(false)
@@ -150,6 +158,9 @@ fun ItemThumbnail(
             .networkCachePolicy(coil3.request.CachePolicy.ENABLED)
             .build()
     }
+    val canFitWideArt = isGridOrLargeTile && thumbnailRatio <= 1.15f
+    var wideArt by remember(resolvedUrl) { mutableStateOf(false) }
+    val blurRadius = 24f * (LocalConfiguration.current.screenWidthDp / GridThumbnailHeight.value)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -162,14 +173,32 @@ fun ItemThumbnail(
             .clip(shape)
     ) {
         if (albumIndex == null) {
+            if (canFitWideArt && wideArt) {
+                BlurredBackdropImage(
+                    model = resolvedUrl,
+                    screenBlurRadiusDp = blurRadius,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             AsyncImage(
                 model = imageRequest,
-                onSuccess = imageListener,
+                onSuccess = { state ->
+                    if (canFitWideArt) {
+                        val image = state.result.image
+                        wideArt = image.width > image.height * 1.15f
+                    }
+                    imageListener.invoke(state)
+                },
                 contentDescription = null,
-                contentScale = if (cropAlbumArt) ContentScale.Crop else ContentScale.Fit,
+                contentScale = when {
+                    canFitWideArt && wideArt -> ContentScale.Fit
+                    cropAlbumArt -> ContentScale.Crop
+                    else -> ContentScale.Fit
+                },
                 placeholder = painterResource(R.drawable.thumbnail_fallback),
                 error = painterResource(R.drawable.thumbnail_fallback),
-                modifier = Modifier.fillMaxWidth()
+                modifier = if (canFitWideArt && wideArt) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
             )
         }
 

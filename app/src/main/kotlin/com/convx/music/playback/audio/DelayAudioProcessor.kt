@@ -109,8 +109,10 @@ class DelayAudioProcessor(
         val freeze = frozen
         if (sampleRate <= 0 || channelCount <= 0 || (mix == 0f && !freeze)) {
             if (active) resetAudioState()
-            outputBuffer = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(byteCount)
+            out.order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
 
@@ -127,7 +129,7 @@ class DelayAudioProcessor(
         val normalFeedback = if (program == DelayType.SLAPBACK) 0f else
             feedback.takeIf(Float::isFinite)?.coerceIn(0f, MAX_FEEDBACK) ?: 0f
         val tailFeedback = freezeFeedback.takeIf(Float::isFinite)?.coerceIn(0f, MAX_FEEDBACK) ?: 0f
-        val dryGain = 1f - mix * 0.25f
+        val dryGain = 1f - mix * 0.45f
         val level = dryLevel.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 1f
 
         repeat(frameCount) {
@@ -158,8 +160,8 @@ class DelayAudioProcessor(
                 if (channelCount == 1) out.putShort(toPcm((if (freeze) 0f else dry * dryGain) + wet))
             }
             if (channelCount == 2) {
-                val wetMid = (wetLeft + wetRight) * 0.5f
-                val wetSide = (wetLeft - wetRight) * 0.5f * WET_WIDTH
+                val wetMid = (wetLeft + wetRight) * 0.5f * WET_HEADROOM
+                val wetSide = (wetLeft - wetRight) * 0.5f * WET_WIDTH * WET_HEADROOM
                 out.putShort(toPcm((if (freeze) 0f else left * dryGain) + wetMid + wetSide))
                 out.putShort(toPcm((if (freeze) 0f else right * dryGain) + wetMid - wetSide))
             }
@@ -216,12 +218,7 @@ class DelayAudioProcessor(
     }
 
     private fun toPcm(value: Float): Short {
-        val magnitude = abs(value)
-        val shaped = if (magnitude > 0.9f) {
-            val excess = (magnitude - 0.9f) / 0.1f
-            val limited = 0.9f + 0.1f * excess / (1f + excess)
-            if (value < 0f) -limited else limited
-        } else value
+        val shaped = PcmLimiter.softLimitNormalized(value.toDouble())
         return (shaped * PCM_SCALE).toInt()
             .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
     }
@@ -302,6 +299,7 @@ class DelayAudioProcessor(
         const val RETUNE_SECONDS = 0.02f
         const val TAIL_SECONDS = 8f
         const val WET_WIDTH = 1.4f
+        const val WET_HEADROOM = 1f / WET_WIDTH
         const val TAIL_CHUNK_FRAMES = 4096
     }
 }

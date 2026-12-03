@@ -27,19 +27,24 @@ fun String.resize(
             target >= 250 -> "hqdefault.jpg"      // 480x360
             else -> "mqdefault.jpg"               // 320x180
         }
-        return this.replace(
+        val webpOrJpgMatch = youtubeThumbnailWebpOrJpgPath.matchEntire(this)
+        if (webpOrJpgMatch != null) {
+            val videoId = webpOrJpgMatch.groupValues[1]
+            return "https://i.ytimg.com/vi/$videoId/$targetQuality"
+        }
+        return this.substringBefore('?').replace(
             youtubeThumbnailFilename,
             targetQuality
         )
     }
 
-    // googleusercontent.com handling (includes lh3-lh6, yt3, etc.)
+    // googleusercontent.com handling (includes lh3-lh6, yt3, etc.) — drop -p smart-crop zoom
     if (this.contains("googleusercontent.com") && this.contains("=w")) {
         val baseUrl = substringBefore("=w")
         val w = width ?: 0
         val h = height ?: width ?: 0
-        // Keep the full requested size and use the JPEG format these thumbnails support.
-        return "$baseUrl=w$w-h$h-p-l90-rj"
+        // Keep the full requested size without smart-crop (-p) and use JPEG format.
+        return "$baseUrl=w$w-h$h-l90-rj"
     }
 
     if (this.contains("yt3.ggpht.com")) {
@@ -51,7 +56,7 @@ fun String.resize(
     googleusercontentArtworkUrl.matchEntire(this)?.let {
         val w = width ?: 0
         val h = height ?: width ?: 0
-        return "${substringBefore("=")}=w$w-h$h-p-l90-rj"
+        return "${substringBefore("=")}=w$w-h$h-l90-rj"
     }
 
     // Apple Music (mzstatic) artwork: the size is the filename, "bb" = fit inside the box
@@ -69,10 +74,10 @@ private val youtubeThumbnailWebpOrJpgPath =
     Regex("https://i\\.ytimg\\.com/vi(?:_webp)?/([^/?#]+)/(?:default|mqdefault|hqdefault|sddefault|maxresdefault)\\.(?:jpg|webp)(?:\\?.*)?")
 
 /**
- * Upgrades artwork URLs exclusively for Top Picks hero cards so 242.dp cards do not decode
- * pixelated 120px/226px thumbnails, while leaving every other Home rail's sizing untouched.
+ * Upgrades artwork URLs for Top Picks, Discover, Explore, Community, Hero, Most Played,
+ * Collage, and shelf cards without Google CDN smart-crop (-p) zoom.
  */
-internal fun resizeTopPickArtworkUrl(url: String?, targetPx: Int): String? {
+internal fun resizeHighResArtworkUrl(url: String?, targetPx: Int): String? {
     val raw = url?.takeIf { it.isNotBlank() } ?: return url
     val px = targetPx.coerceAtLeast(720)
 
@@ -90,13 +95,16 @@ internal fun resizeTopPickArtworkUrl(url: String?, targetPx: Int): String? {
 
     if (raw.contains("googleusercontent.com") || raw.contains("ggpht.com")) {
         if (raw.contains("=w")) {
-            return raw.substringBefore("=w") + "=w$px-h$px-p-l90-rj"
+            return raw.substringBefore("=w") + "=w$px-h$px-l90-rj"
         }
         if (googleArtworkAnySizeSuffix.containsMatchIn(raw)) {
-            return raw.replace(googleArtworkAnySizeSuffix, "=w$px-h$px-p-l90-rj")
+            return raw.replace(googleArtworkAnySizeSuffix, "=w$px-h$px-l90-rj")
         }
-        return "${raw.substringBefore("=")}=w$px-h$px-p-l90-rj"
+        return "${raw.substringBefore("=")}=w$px-h$px-l90-rj"
     }
 
     return raw.resize(px, px)
 }
+
+internal fun resizeTopPickArtworkUrl(url: String?, targetPx: Int): String? =
+    resizeHighResArtworkUrl(url, targetPx)

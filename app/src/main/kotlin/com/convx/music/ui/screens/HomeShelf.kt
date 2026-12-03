@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -34,12 +36,16 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import com.convx.music.ui.component.BlurredBackdropImage
 import com.convx.music.ui.component.YouTubeGridItem
 import com.convx.music.ui.component.LocalItemPrefs
+import com.convx.music.ui.component.thumbnailPx
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +53,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -54,6 +62,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.crossfade
+import coil3.size.Size as CoilSize
 import com.convx.music.constants.GridCardArtShape
 import com.convx.music.db.entities.LocalItem
 import com.convx.music.db.entities.PlaylistEntity
@@ -90,6 +102,8 @@ import com.convx.music.ui.utils.combinedBounceClick
 import com.convx.music.ui.utils.localPlaylistRoute
 import com.convx.music.ui.utils.onlinePlaylistRoute
 import com.convx.music.ui.utils.plusStart
+import com.convx.music.ui.utils.resize
+import com.convx.music.ui.utils.resizeHighResArtworkUrl
 import com.music.innertube.YouTube
 import com.music.innertube.models.AlbumItem
 import com.music.innertube.models.ArtistItem
@@ -305,17 +319,21 @@ private fun HomeShelfListRowBody(entry: ShelfEntry, modifier: Modifier = Modifie
     ArtworkSourceHost(modifier) { host ->
     val owner = rememberArtworkSourceOwner()
     val artworkId = entry.artworkId()
+    val thumbPx = thumbnailPx(HomeShelfListArt)
+    val resolvedThumb = remember(entry.thumbnailUrl, thumbPx) {
+        entry.thumbnailUrl?.resize(thumbPx, thumbPx)
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = host.fillMaxWidth().padding(vertical = 5.dp),
     ) {
         AsyncImage(
-            model = entry.thumbnailUrl,
+            model = resolvedThumb,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            onSuccess = sharedArtworkImageListener(owner, entry.thumbnailUrl),
+            onSuccess = sharedArtworkImageListener(owner, resolvedThumb),
             modifier = Modifier
-                .sharedArtworkSource(artworkId, entry.thumbnailUrl, owner)
+                .sharedArtworkSource(artworkId, resolvedThumb, owner)
                 .size(HomeShelfListArt)
                 .clip(RoundedCornerShape(8.dp))
                 .border(0.25.dp, Color.Black.copy(alpha = 0.1f), RoundedCornerShape(8.dp)),
@@ -382,22 +400,57 @@ internal fun HomeShelfCardBody(
 ) {
     // Shelf covers keep their shared shape when the Home corner setting changes.
     val cardShape = GridCardArtShape
+    val context = LocalContext.current
+    val decodePx = maxOf(thumbnailPx(HomeShelfCardWidth), 720)
+    val resolvedThumbnail = remember(thumbnailUrl, decodePx) {
+        resizeHighResArtworkUrl(thumbnailUrl, decodePx)
+    }
+    val request = remember(resolvedThumbnail, decodePx) {
+        ImageRequest.Builder(context)
+            .data(resolvedThumbnail)
+            .apply {
+                resolvedThumbnail?.let(::diskCacheKey)
+                size(CoilSize(decodePx, decodePx))
+                allowHardware(true)
+            }
+            .crossfade(false)
+            .build()
+    }
+    var wideArt by remember(resolvedThumbnail) { mutableStateOf(false) }
+    val blurRadius = 24f * (LocalConfiguration.current.screenWidthDp / HomeShelfCardWidth.value)
     ArtworkSourceHost(modifier) { host ->
     val owner = rememberArtworkSourceOwner()
+    val imageListener = sharedArtworkImageListener(owner, resolvedThumbnail)
     Column(
         modifier = host.width(HomeShelfCardWidth),
     ) {
-        AsyncImage(
-            model = thumbnailUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onSuccess = sharedArtworkImageListener(owner, thumbnailUrl),
+        Box(
             modifier = Modifier
-                .sharedArtworkSource(artworkId, thumbnailUrl, owner)
+                .sharedArtworkSource(artworkId, resolvedThumbnail, owner)
                 .size(HomeShelfCardWidth)
                 .clip(cardShape)
                 .border(0.25.dp, Color.Black.copy(alpha = 0.1f), cardShape),
-        )
+        ) {
+            if (wideArt) {
+                BlurredBackdropImage(
+                    model = resolvedThumbnail,
+                    screenBlurRadiusDp = blurRadius,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = if (wideArt) ContentScale.Fit else ContentScale.Crop,
+                onSuccess = { state ->
+                    val image = state.result.image
+                    wideArt = image.width > image.height * 1.15f
+                    imageListener.invoke(state)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Spacer(Modifier.height(4.dp))
         Text(
             text = title,

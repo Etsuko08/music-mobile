@@ -503,7 +503,8 @@ class MusicService :
     private val instantSilenceSkipEnabled = MutableStateFlow(false)
 
     private var isAudioEffectSessionOpened = false
-    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var openedAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
+    private val loudnessEnhancers = HashMap<Int, LoudnessEnhancer>()
 
     private var discordRpc: DiscordRPC? = null
     private var lastPlaybackSpeed = 1.0f
@@ -711,6 +712,7 @@ class MusicService :
             },
             djEngine = djEngine,
             warmUpcoming = streamResolver::prefetchUpcoming,
+            onStandbyPrepared = { audioEffects.setupLoudnessEnhancer() },
         )
         crossfade?.start()
 
@@ -1134,6 +1136,7 @@ class MusicService :
                 // left alone and restores when Bit Perfect goes back off.
                 audioEffects.applySpatialAudio()
                 audioEffects.applyVocalSuppression()
+                audioEffects.setupLoudnessEnhancer()
 
                 if (bitPerfect) {
                     player.skipSilenceEnabled = false
@@ -1684,6 +1687,7 @@ class MusicService :
     }
 
     private fun releasePlaybackPlayer(target: ExoPlayer) {
+        audioEffects.releaseLoudnessEnhancer(target.audioSessionId)
         djEngine.unregisterPlayer(target)
         playerEqualizers.remove(target)?.let(equalizerService::removeAudioProcessor)
         playerSilenceProcessors.remove(target)
@@ -2856,70 +2860,86 @@ class MusicService :
         }
 
         fun setupLoudnessEnhancer() {
-            val audioSessionId = player.audioSessionId
+            val targets = buildList {
+                if (playerInitialized.value) add(player)
+                sparePlayer?.let(::add)
+            }.mapNotNull { target ->
+                val sessionId = target.audioSessionId
+                if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) null
+                else sessionId to target.currentMediaItem?.mediaId
+            }
 
-            if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) {
-                Timber.tag(TAG).w("setupLoudnessEnhancer: invalid audioSessionId ($audioSessionId), cannot create effect yet")
+            if (targets.isEmpty()) {
+                Timber.tag(TAG).d("setupLoudnessEnhancer: no valid audioSessionId yet")
                 return
             }
 
-            if (loudnessEnhancer == null) {
-                try {
-                    loudnessEnhancer = LoudnessEnhancer(audioSessionId)
-                    Timber.tag(TAG).d("LoudnessEnhancer created for sessionId=$audioSessionId")
-                } catch (e: Exception) {
-                    reportException(e)
-                    loudnessEnhancer = null
-                    return
+            if (cachedBitPerfect) {
+                targets.forEach { (sessionId, _) ->
+                    runCatching {
+                        loudnessEnhancers[sessionId]?.apply {
+                            setTargetGain(0)
+                            enabled = false
+                        }
+                    }
                 }
+                return
             }
 
             scope.launch {
                 try {
-                    val currentMediaId = withContext(Dispatchers.Main) {
-                        player.currentMediaItem?.mediaId
-                    }
-
                     val normalizeAudio = withContext(Dispatchers.IO) {
                         dataStore.data.map { it[AudioNormalizationKey] ?: true }.first()
                     }
 
-                    if (normalizeAudio && currentMediaId != null) {
-                        val format = withContext(Dispatchers.IO) {
-                            database.format(currentMediaId).first()
+                    val gainsBySession = withContext(Dispatchers.IO) {
+                        targets.associate { (sessionId, mediaId) ->
+                            val gainMb = if (normalizeAudio && mediaId != null) {
+                                val format = database.format(mediaId).first()
+                                Timber.tag(TAG).d(
+                                    "Format loudness for $mediaId (session=$sessionId): " +
+                                        "loudnessDb=${format?.loudnessDb}, perceptual=${format?.perceptualLoudnessDb}"
+                                )
+                                computeNormalizationGainMb(format?.loudnessDb, format?.perceptualLoudnessDb)
+                            } else {
+                                null
+                            }
+                            sessionId to gainMb
                         }
+                    }
 
-                        Timber.tag(TAG).d("Audio normalization enabled: $normalizeAudio")
-                        Timber.tag(TAG).d("Format loudnessDb: ${format?.loudnessDb}, perceptualLoudnessDb: ${format?.perceptualLoudnessDb}")
+                    withContext(Dispatchers.Main) {
+                        gainsBySession.forEach { (sessionId, gainMb) ->
+                            val stillActive = (playerInitialized.value && player.audioSessionId == sessionId) ||
+                                sparePlayer?.audioSessionId == sessionId
+                            if (!stillActive) return@forEach
 
-                        val loudness = format?.loudnessDb ?: format?.perceptualLoudnessDb
-
-                        withContext(Dispatchers.Main) {
-                            if (loudness != null) {
-                                val loudnessDb = loudness.toFloat()
-                                val targetGain = (-loudnessDb * 100).toInt()
-                                val clampedGain = targetGain.coerceIn(MIN_GAIN_MB, MAX_GAIN_MB)
-
-                                Timber.tag(TAG).d("Calculated raw normalization gain: $targetGain mB (from loudness: $loudnessDb)")
+                            if (normalizeAudio && !cachedBitPerfect && gainMb != null && gainMb < 0) {
+                                val enhancer = loudnessEnhancers[sessionId] ?: runCatching {
+                                    LoudnessEnhancer(sessionId).also {
+                                        loudnessEnhancers[sessionId] = it
+                                        Timber.tag(TAG).d("LoudnessEnhancer created for sessionId=$sessionId")
+                                    }
+                                }.onFailure { reportException(it) }.getOrNull() ?: return@forEach
 
                                 try {
-                                    loudnessEnhancer?.setTargetGain(clampedGain)
-                                    loudnessEnhancer?.enabled = true
-                                    Timber.tag(TAG).i("LoudnessEnhancer gain applied: $clampedGain mB")
+                                    enhancer.setTargetGain(gainMb)
+                                    enhancer.enabled = true
+                                    Timber.tag(TAG).i("LoudnessEnhancer attenuation applied: $gainMb mB (session=$sessionId)")
                                 } catch (e: Exception) {
-                                    Timber.tag(TAG).e(e, "Failed to apply loudness enhancement")
+                                    Timber.tag(TAG).e(e, "Failed to apply loudness attenuation")
                                     reportException(e)
-                                    releaseLoudnessEnhancer()
+                                    releaseLoudnessEnhancer(sessionId)
                                 }
                             } else {
-                                loudnessEnhancer?.enabled = false
-                                Timber.tag(TAG).w("Normalization enabled but no loudness data available - no normalization applied")
+                                // Never apply positive OS LoudnessEnhancer boosts; leave quiet tracks clean.
+                                runCatching {
+                                    loudnessEnhancers[sessionId]?.apply {
+                                        setTargetGain(0)
+                                        enabled = false
+                                    }
+                                }
                             }
-                        }
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            loudnessEnhancer?.enabled = false
-                            Timber.tag(TAG).d("setupLoudnessEnhancer: normalization disabled or mediaId unavailable")
                         }
                     }
                 } catch (e: Exception) {
@@ -2929,21 +2949,64 @@ class MusicService :
             }
         }
 
-        fun releaseLoudnessEnhancer() {
-            try {
-                loudnessEnhancer?.release()
-                Timber.tag(TAG).d("LoudnessEnhancer released")
-            } catch (e: Exception) {
-                reportException(e)
-                Timber.tag(TAG).e(e, "Error releasing LoudnessEnhancer: ${e.message}")
-            } finally {
-                loudnessEnhancer = null
+        fun releaseLoudnessEnhancer(sessionId: Int? = null) {
+            if (sessionId != null) {
+                val enhancer = loudnessEnhancers.remove(sessionId) ?: return
+                try {
+                    enhancer.release()
+                    Timber.tag(TAG).d("LoudnessEnhancer released for sessionId=$sessionId")
+                } catch (e: Exception) {
+                    reportException(e)
+                    Timber.tag(TAG).e(e, "Error releasing LoudnessEnhancer: ${e.message}")
+                }
+                return
             }
+
+            loudnessEnhancers.values.forEach { enhancer ->
+                try {
+                    enhancer.release()
+                } catch (e: Exception) {
+                    reportException(e)
+                    Timber.tag(TAG).e(e, "Error releasing LoudnessEnhancer: ${e.message}")
+                }
+            }
+            loudnessEnhancers.clear()
+        }
+
+        fun onActivePlayerAdopted(outgoing: ExoPlayer, incoming: ExoPlayer) {
+            if (isAudioEffectSessionOpened) {
+                val oldSessionId = openedAudioEffectSessionId.takeIf {
+                    it != C.AUDIO_SESSION_ID_UNSET && it > 0
+                } ?: outgoing.audioSessionId
+                val newSessionId = incoming.audioSessionId
+                if (oldSessionId != newSessionId) {
+                    if (oldSessionId != C.AUDIO_SESSION_ID_UNSET && oldSessionId > 0) {
+                        sendBroadcast(
+                            Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, oldSessionId)
+                                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                            },
+                        )
+                    }
+                    if (newSessionId != C.AUDIO_SESSION_ID_UNSET && newSessionId > 0) {
+                        openedAudioEffectSessionId = newSessionId
+                        sendBroadcast(
+                            Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
+                                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, newSessionId)
+                                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                            },
+                        )
+                    }
+                }
+            }
+            setupLoudnessEnhancer()
         }
 
         fun openAudioEffectSession() {
             if (isAudioEffectSessionOpened) return
             isAudioEffectSessionOpened = true
+            openedAudioEffectSessionId = player.audioSessionId
             setupLoudnessEnhancer()
             sendBroadcast(
                 Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
@@ -2957,10 +3020,14 @@ class MusicService :
         fun closeAudioEffectSession() {
             if (!isAudioEffectSessionOpened) return
             isAudioEffectSessionOpened = false
+            val sessionToClose = openedAudioEffectSessionId.takeIf {
+                it != C.AUDIO_SESSION_ID_UNSET && it > 0
+            } ?: player.audioSessionId
+            openedAudioEffectSessionId = C.AUDIO_SESSION_ID_UNSET
             releaseLoudnessEnhancer()
             sendBroadcast(
                 Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, player.audioSessionId)
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionToClose)
                     putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
                 },
             )
@@ -4249,6 +4316,11 @@ class MusicService :
                     )
                 )
             }
+            scope.launch(Dispatchers.Main) {
+                if (sparePlayer?.currentMediaItem?.mediaId == mediaId) {
+                    audioEffects.setupLoudnessEnhancer()
+                }
+            }
             scope.launch(Dispatchers.IO) { recoverSong(mediaId, playbackData) }
 
             // Clear bypass flag now that we've fetched fresh stream
@@ -4992,6 +5064,7 @@ class MusicService :
         }
 
         sleepTimer.notifySongTransition()
+        audioEffects.onActivePlayerAdopted(outgoing, incoming)
         if (shouldHoldWifiLock()) audioResources.acquireWifiLock()
     }
 
@@ -5142,9 +5215,6 @@ class MusicService :
         const val PERSISTENT_PLAYBACK_SNAPSHOT_FILE = "persistent_playback_snapshot.data"
         const val MAX_CONSECUTIVE_ERR = 5
         const val MAX_RETRY_COUNT = 10
-        // Constants for audio normalization
-        private const val MAX_GAIN_MB = 300 // Maximum gain in millibels (3 dB)
-        private const val MIN_GAIN_MB = -1500 // Minimum gain in millibels (-15 dB)
 
         private const val TAG = "MusicService"
 
@@ -5196,3 +5266,20 @@ internal fun shouldRestartAudioForVideoToggle(
     isAlternateAudio: Boolean,
     inVideoModeAudio: Boolean,
 ): Boolean = if (enabled) isAlternateAudio && !inVideoModeAudio else inVideoModeAudio
+
+internal const val NORMALIZATION_MIN_GAIN_MB = -1500
+internal const val NORMALIZATION_MAX_GAIN_MB = 0
+
+/**
+ * Computes negative-only attenuation gain in millibels for OS LoudnessEnhancer.
+ * Hot tracks (`loudnessDb > 0`) are attenuated cleanly down to -15 dB; quiet tracks
+ * (`loudnessDb <= 0`) return 0 mB so the OS booster never distorts at full volume.
+ */
+internal fun computeNormalizationGainMb(
+    loudnessDb: Double?,
+    perceptualLoudnessDb: Double?,
+): Int? {
+    val loudness = (loudnessDb ?: perceptualLoudnessDb)?.takeIf { it.isFinite() } ?: return null
+    val targetGainMb = kotlin.math.round(-loudness * 100.0).toInt()
+    return targetGainMb.coerceIn(NORMALIZATION_MIN_GAIN_MB, NORMALIZATION_MAX_GAIN_MB)
+}

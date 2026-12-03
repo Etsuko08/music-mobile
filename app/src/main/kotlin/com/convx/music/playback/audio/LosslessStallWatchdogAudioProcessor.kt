@@ -67,13 +67,17 @@ class LosslessStallWatchdogAudioProcessor(
 
         if (!armed || sampleRate <= 0 || channelCount <= 0) {
             resetTracking()
-            outputBuffer = inputBuffer.slice().order(inputBuffer.order())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            out.order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
 
+        val originalOrder = inputBuffer.order()
         detectStall(inputBuffer)
         val out = replaceOutputBuffer(inputBuffer.remaining())
+        out.order(originalOrder)
         out.put(inputBuffer)
         out.flip()
     }

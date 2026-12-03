@@ -31,6 +31,7 @@ class SilenceDetectorAudioProcessor(
     private var encoding = C.ENCODING_INVALID
     private var minimumSilentFrames = 0L
 
+    private var buffer: ByteBuffer = EMPTY_BUFFER
     private var outputBuffer: ByteBuffer = EMPTY_BUFFER
     private var inputEnded = false
 
@@ -73,6 +74,7 @@ class SilenceDetectorAudioProcessor(
             return
         }
 
+        val originalOrder = inputBuffer.order()
         val generation = resetGeneration.get()
         if (trackingGeneration != generation) {
             clearSilenceState()
@@ -84,8 +86,10 @@ class SilenceDetectorAudioProcessor(
             clearSilenceState()
         }
 
-        outputBuffer = inputBuffer.slice().order(ByteOrder.nativeOrder())
-        inputBuffer.position(inputBuffer.limit())
+        val out = replaceOutputBuffer(inputBuffer.remaining())
+        out.order(originalOrder)
+        out.put(inputBuffer)
+        out.flip()
     }
 
     private fun detectSilence(inputBuffer: ByteBuffer, generation: Long) {
@@ -166,9 +170,20 @@ class SilenceDetectorAudioProcessor(
     @Deprecated("Deprecated in AudioProcessor")
     override fun reset() {
         flush()
+        buffer = EMPTY_BUFFER
         sampleRate = 0
         channelCount = 0
         encoding = C.ENCODING_INVALID
+    }
+
+    private fun replaceOutputBuffer(size: Int): ByteBuffer {
+        if (buffer.capacity() < size) {
+            buffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+        } else {
+            buffer.clear()
+        }
+        outputBuffer = buffer
+        return outputBuffer
     }
 
     companion object {

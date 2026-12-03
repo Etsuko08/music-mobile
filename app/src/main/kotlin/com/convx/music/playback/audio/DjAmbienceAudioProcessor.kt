@@ -53,7 +53,6 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
     private var frameDry = FloatArray(0)
     private var frameWet = FloatArray(0)
     private var tailFramesLeft = 0
-    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     fun stop() {
         wetMix = 0f
@@ -84,7 +83,6 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         release = smoothing(0.24)
         appliedType = null
         currentMix = 0f
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         return inputAudioFormat
     }
 
@@ -109,14 +107,7 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         tailFramesLeft = if (hasTail && channels > 0 && wetMix > 0f) (sampleRate * TAIL_SECONDS).roundToInt() else 0
     }
 
-    override fun isEnded(): Boolean = super.isEnded() && tailFramesLeft == 0 && !borrowedOutput.hasRemaining()
-
-    override fun getOutput(): ByteBuffer {
-        val processed = super.getOutput()
-        val borrowed = borrowedOutput
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
-        return if (borrowed.hasRemaining()) borrowed else processed
-    }
+    override fun isEnded(): Boolean = super.isEnded() && tailFramesLeft == 0
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
@@ -128,7 +119,6 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
             return
         }
         if (remaining == 0 || channels == 0) return
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         if (clearRequested) {
             clearRequested = false
             clearTail()
@@ -138,8 +128,9 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         if (targetMix == 0f && currentMix < SETTLED_MIX) {
             if (hasTail) clearTail()
             currentMix = 0f
-            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(remaining).order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
         ensureTankAllocated()
@@ -173,10 +164,11 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
                 frameWet[1] = wetMid - wetSide
             }
             val duckedMix = currentMix / (1f + envelope * DUCK_AMOUNT / 32768f)
+            val dryGain = 1f - duckedMix * 0.7f
             for (channel in 0 until channels) {
-                val limitedWet = frameWet[channel] / (1f + abs(frameWet[channel]) / 49152f)
-                val mixed = frameDry[channel] * (1f - duckedMix) + limitedWet * duckedMix
-                output.putShort(mixed.coerceIn(-32768f, 32767f).toInt().toShort())
+                val limitedWet = (frameWet[channel] / (1f + abs(frameWet[channel]) / 49152f)) * WET_HEADROOM
+                val mixed = frameDry[channel] * dryGain + limitedWet * duckedMix
+                output.putShort(PcmLimiter.softLimitPcm16(mixed.toDouble()))
             }
             envelope += (peak - envelope) * if (peak > envelope) attack else release
             earlyPosition = if (earlyPosition + 1 == early[0].size) 0 else earlyPosition + 1
@@ -278,7 +270,6 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         currentMix = 0f
         streamEnded = false
         tailFramesLeft = 0
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     override fun onReset() {
@@ -298,7 +289,6 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         hasTail = false
         clearRequested = false
         appliedType = null
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     private companion object {
@@ -317,6 +307,7 @@ class DjAmbienceAudioProcessor : BaseAudioProcessor() {
         const val TAIL_SECONDS = 8f
         const val CROSS_FEED = 0.6f
         const val WET_WIDTH = 1.5f
+        const val WET_HEADROOM = 1f / WET_WIDTH
         const val TAIL_CHUNK_FRAMES = 4096
     }
 }

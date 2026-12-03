@@ -283,8 +283,8 @@ internal fun LazyListScope.localSongShelf(
     }
     item(key = key, contentType = "hero_rail") {
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp).plusStart(deps.sideInset),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = AppPage.Gutter).plusStart(deps.sideInset),
+            horizontalArrangement = Arrangement.spacedBy(AppPage.HeroCardGap),
             modifier = Modifier.fillMaxWidth().animateItem().bleedStart(deps.sideInset),
         ) {
             items(songs, key = { it.id }, contentType = { "figma_hero" }) { song ->

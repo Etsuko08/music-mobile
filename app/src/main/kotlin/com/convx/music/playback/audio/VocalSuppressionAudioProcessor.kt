@@ -30,7 +30,6 @@ class VocalSuppressionAudioProcessor : BaseAudioProcessor() {
 
     private var reducer: CenteredVocalReducer? = null
     private var samples = ShortArray(0)
-    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
@@ -43,27 +42,25 @@ class VocalSuppressionAudioProcessor : BaseAudioProcessor() {
 
     override fun onFlush() {
         reducer?.bypass()
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     override fun onReset() {
         reducer?.bypass()
         reducer = null
         samples = ShortArray(0)
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val byteCount = inputBuffer.remaining()
         if (byteCount == 0) return
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         val strength = amount
         if (strength <= 0f || inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
             inputAudioFormat.channelCount != 2 || inputAudioFormat.sampleRate <= 0
         ) {
             reducer?.bypass()
-            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(byteCount).order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
         val activeReducer = reducer ?: CenteredVocalReducer().also { reducer = it }
@@ -80,15 +77,6 @@ class VocalSuppressionAudioProcessor : BaseAudioProcessor() {
         outputBuffer.put(inputBuffer)
         outputBuffer.flip()
     }
-
-    override fun getOutput(): ByteBuffer {
-        val processed = super.getOutput()
-        val borrowed = borrowedOutput
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
-        return if (borrowed.hasRemaining()) borrowed else processed
-    }
-
-    override fun isEnded(): Boolean = super.isEnded() && !borrowedOutput.hasRemaining()
 
     private companion object {
         const val BYTES_PER_SAMPLE = 2
@@ -301,7 +289,7 @@ internal class CenteredVocalReducer {
     }
 
     private fun toPcm(sample: Float): Short =
-        (sample * PCM_SCALE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        PcmLimiter.softLimitPcm16(sample.toDouble() * PCM_SCALE)
 
     private companion object {
         const val WINDOW = 4096

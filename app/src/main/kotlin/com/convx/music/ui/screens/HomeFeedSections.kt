@@ -371,8 +371,8 @@ internal fun LazyListScope.topSongsSection(
         item(key = "top_songs_list", contentType = "hero_rail") {
             val queue = remember(songs) { songs.map { it.toMediaItem() } }
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp).plusStart(deps.sideInset),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = AppPage.Gutter).plusStart(deps.sideInset),
+                horizontalArrangement = Arrangement.spacedBy(AppPage.HeroCardGap),
                 modifier = Modifier.fillMaxWidth().animateItem().bleedStart(deps.sideInset),
             ) {
                 itemsIndexed(songs, key = { _, song -> song.id }, contentType = { _, _ -> "figma_hero" }) { index, song ->
@@ -697,8 +697,8 @@ private fun LazyListScope.remoteHomePageSection(
             RemoteShelfStyle.Spotlight -> shelfRow(key = "${key}_list", deps = deps, entries = entries)
             RemoteShelfStyle.Hero -> item(key = "${key}_list", contentType = "hero_rail") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp).plusStart(deps.sideInset),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = AppPage.Gutter).plusStart(deps.sideInset),
+                    horizontalArrangement = Arrangement.spacedBy(AppPage.HeroCardGap),
                     modifier = Modifier.fillMaxWidth().animateItem().bleedStart(deps.sideInset),
                 ) {
                     items(items, key = { it.id }, contentType = { "figma_hero" }) { item ->
@@ -735,7 +735,7 @@ internal fun LazyListScope.moodAndGenresSection(
             LazyHorizontalGrid(
                 rows = GridCells.Fixed(2),
                 contentPadding = PaddingValues(horizontal = AppPage.Gutter).plusStart(deps.sideInset),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(AppPage.HeroCardGap),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()

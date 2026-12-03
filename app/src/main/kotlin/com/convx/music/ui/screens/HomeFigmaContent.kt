@@ -33,14 +33,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,10 +67,12 @@ import com.composables.sfsymbols.monochrome.SFXmark
 import com.convx.music.R
 import com.convx.music.models.MediaMetadata
 import com.convx.music.ui.component.ArtworkBlurMesh
+import com.convx.music.ui.component.BlurredBackdropImage
 import com.convx.music.ui.component.LocalItemPrefs
 import com.convx.music.ui.component.NavigationTitle
 import com.convx.music.ui.component.YouTubeGridItem
 import com.convx.music.ui.component.flipAndMultiply
+import com.convx.music.ui.component.homeCardRim
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
 import com.convx.music.ui.component.thumbnailPx
 import com.convx.music.ui.ios.compat.AppTheme
@@ -70,10 +80,12 @@ import com.convx.music.ui.ios.compat.Icon
 import com.convx.music.ui.ios.compat.Text
 import com.convx.music.ui.ios.foundation.IosTheme
 import com.convx.music.ui.screens.library.apple.Cover
+import com.convx.music.ui.theme.AppPage
 import com.convx.music.ui.theme.LocalPageMetrics
+import com.convx.music.ui.theme.rememberArtworkTint
 import com.convx.music.ui.utils.rememberArtworkSourceOwner
 import com.convx.music.ui.utils.rememberGridSpacing
-import com.convx.music.ui.utils.resizeTopPickArtworkUrl
+import com.convx.music.ui.utils.resizeHighResArtworkUrl
 import com.convx.music.ui.utils.sharedArtworkImageListener
 import com.convx.music.ui.utils.sharedArtworkSource
 import com.music.innertube.models.AlbumItem
@@ -163,9 +175,9 @@ internal fun LazyListScope.figmaRail(
         val railState = rememberLazyListState()
         Column(Modifier.animateItem()) {
         if (hero) {
-            // Keep the hero title close to the cards without regular section spacing.
+            // Keep the hero title flush to the 20dp page gutter and close to the cards.
             CompositionLocalProvider(
-                LocalPageMetrics provides LocalPageMetrics.current.copy(gutter = 16.dp, headerTop = 0.dp, headerBottom = 4.dp),
+                LocalPageMetrics provides LocalPageMetrics.current.copy(gutter = AppPage.Gutter, headerTop = 0.dp, headerBottom = 4.dp),
             ) {
                 NavigationTitle(
                     title = title,
@@ -178,9 +190,9 @@ internal fun LazyListScope.figmaRail(
             LazyRow(
                 state = railState,
                 contentPadding = PaddingValues(
-                    horizontal = if (hero) 16.dp else (20.dp - gs / 2).coerceAtLeast(0.dp),
+                    horizontal = if (hero) AppPage.Gutter else (AppPage.Gutter - gs / 2).coerceAtLeast(0.dp),
                 ).plusStart(deps.sideInset),
-                horizontalArrangement = Arrangement.spacedBy(if (hero) 10.dp else (14.dp - gs).coerceAtLeast(0.dp)),
+                horizontalArrangement = Arrangement.spacedBy(if (hero) AppPage.HeroCardGap else (AppPage.HeroCardGap - gs).coerceAtLeast(0.dp)),
                 modifier = Modifier.fillMaxWidth().bleedStart(deps.sideInset),
             ) {
                 items(items, key = { it.id }, contentType = { if (hero) "figma_hero" else "figma_card" }) { item ->
@@ -224,7 +236,7 @@ internal fun HomeSignInCard(onGetStarted: () -> Unit, onDismiss: () -> Unit, mod
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = AppPage.Gutter)
             .clip(ContinuousRoundedRectangle(20.dp))
             .background(colors.secondarySystemBackground)
             .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 16.dp),
@@ -282,7 +294,7 @@ internal fun HomeSignInCard(onGetStarted: () -> Unit, onDismiss: () -> Unit, mod
 internal fun FigmaTopPickCard(
     item: YTItem,
     modifier: Modifier = Modifier,
-    highResolutionArtwork: Boolean = false,
+    highResolutionArtwork: Boolean = true,
 ) {
     FigmaTopPickCard(
         thumbnail = item.thumbnail,
@@ -313,18 +325,20 @@ internal fun FigmaTopPickCard(
     detail: String?,
     artworkKey: String?,
     modifier: Modifier = Modifier,
-    highResolutionArtwork: Boolean = false,
+    highResolutionArtwork: Boolean = true,
 ) {
     val shape = ContinuousRoundedRectangle(20.dp)
     val context = LocalContext.current
     val decodePx = if (highResolutionArtwork) maxOf(thumbnailPx(242.dp), 720) else 0
     val resolvedThumbnail = remember(thumbnail, highResolutionArtwork, decodePx) {
-        if (highResolutionArtwork) resizeTopPickArtworkUrl(thumbnail, maxOf(decodePx, 1000)) else thumbnail
+        if (highResolutionArtwork) resizeHighResArtworkUrl(thumbnail, maxOf(decodePx, 1000)) else thumbnail
+    }
+    val tints = rememberArtworkTint(resolvedThumbnail)
+    val cardColor = remember(tints) {
+        lerp(tints.firstOrNull() ?: Color.Black, Color.Black, 0.48f)
     }
     val artworkOwner = rememberArtworkSourceOwner()
-    val imageListener = if (highResolutionArtwork) {
-        sharedArtworkImageListener(artworkOwner, resolvedThumbnail)
-    } else null
+    val imageListener = sharedArtworkImageListener(artworkOwner, resolvedThumbnail)
     val request = remember(resolvedThumbnail, highResolutionArtwork, decodePx) {
         ImageRequest.Builder(context)
             .data(resolvedThumbnail)
@@ -338,6 +352,9 @@ internal fun FigmaTopPickCard(
             .crossfade(false)
             .build()
     }
+    var wideArt by remember(resolvedThumbnail) { mutableStateOf(false) }
+    val projectedBlur = 24f * (LocalConfiguration.current.screenWidthDp / 242f)
+
     Column(modifier = modifier.width(242.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
             Modifier
@@ -349,32 +366,85 @@ internal fun FigmaTopPickCard(
                     ambientColor = Color.Black.copy(alpha = 0.16f),
                     spotColor = Color.Black.copy(alpha = 0.16f),
                 )
-                .clip(shape),
+                .clip(shape)
+                .background(cardColor)
+                .homeCardRim(shape),
         ) {
-            AsyncImage(
-                model = request,
-                onSuccess = imageListener,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .sharedArtworkSource(artworkKey, resolvedThumbnail, artworkOwner)
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
                     .size(242.dp),
-            )
+            ) {
+                if (wideArt) {
+                    BlurredBackdropImage(
+                        model = resolvedThumbnail,
+                        screenBlurRadiusDp = projectedBlur,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+                AsyncImage(
+                    model = request,
+                    onSuccess = { state ->
+                        val image = state.result.image
+                        wideArt = image.width > image.height * 1.15f
+                        imageListener.invoke(state)
+                    },
+                    contentDescription = null,
+                    contentScale = if (wideArt) ContentScale.Fit else ContentScale.Crop,
+                    modifier = Modifier
+                        .sharedArtworkSource(artworkKey, resolvedThumbnail, artworkOwner)
+                        .matchParentSize(),
+                )
+            }
+            // Feathered frosted footer: overlaps the cover's lower edge smoothly with no hard seam.
             Box(
                 Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .height(81.dp),
+                    .height(112.dp),
             ) {
-                ArtworkBlurMesh(
-                    model = resolvedThumbnail,
-                    modifier = Modifier.matchParentSize(),
-                    finish = { bitmap -> flipAndMultiply(bitmap, android.graphics.Color.rgb(0xC7, 0xC7, 0xC7)) },
-                    finishKey = "topPickFrost",
-                )
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.28f to Color.Black,
+                                    1.0f to Color.Black,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
+                ) {
+                    ArtworkBlurMesh(
+                        model = resolvedThumbnail,
+                        modifier = Modifier.matchParentSize(),
+                        finish = { bitmap -> flipAndMultiply(bitmap, android.graphics.Color.rgb(0xC7, 0xC7, 0xC7)) },
+                        finishKey = "topPickFrost",
+                    )
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.38f to Color.Black.copy(alpha = 0.22f),
+                                    1.0f to Color.Black.copy(alpha = 0.44f),
+                                ),
+                            ),
+                    )
+                }
                 Column(
-                    modifier = Modifier.matchParentSize().padding(horizontal = 8.dp),
-                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(81.dp)
+                        .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.Top,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -388,25 +458,25 @@ internal fun FigmaTopPickCard(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                     )
-                    if (label != null) {
+                    if (!label.isNullOrBlank()) {
                         Text(
                             text = label,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             letterSpacing = (-0.08).sp,
-                            color = Color.White,
+                            color = Color.White.copy(alpha = 0.9f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
                     }
-                    if (detail != null) {
+                    if (!detail.isNullOrBlank()) {
                         Text(
                             text = detail,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             letterSpacing = (-0.08).sp,
-                            color = Color.White,
+                            color = Color.White.copy(alpha = 0.78f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,

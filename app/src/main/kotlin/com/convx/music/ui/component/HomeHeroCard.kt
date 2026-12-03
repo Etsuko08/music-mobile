@@ -24,7 +24,10 @@ import com.convx.music.ui.ios.compat.AppTheme
 import com.convx.music.ui.ios.compat.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +48,9 @@ import androidx.compose.animation.core.Animatable
 import android.os.Build
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
+import coil3.size.Size as CoilSize
 import com.convx.music.R
 import com.convx.music.constants.HomeHeroCardHeightOverrideKey
 import com.convx.music.constants.ReduceDynamicBlurKey
@@ -80,13 +85,19 @@ fun HomeHeroCard(
     meshEnabled: Boolean = false,
     meshPaused: () -> Boolean = { false },
 ) {
-    // Apple Music's cover when the song matches (strict title + artist), YouTube's otherwise.
+    val fallbackHighRes = remember(thumbnailUrl) {
+        com.convx.music.ui.utils.resizeHighResArtworkUrl(thumbnailUrl, 1200)
+    }
+    // Apple Music's cover when the song matches (strict title + artist), high-res YouTube's otherwise.
     val artState = com.convx.music.utils.rememberAppleArtwork(
         com.convx.music.utils.AppleArtQuery.Song(title, subtitle),
-        thumbnailUrl,
+        fallbackHighRes,
         1200,
     )
-    val thumbnailUrl = (artState as? com.convx.music.utils.ArtState.Ready)?.url ?: thumbnailUrl
+    val rawUrl = (artState as? com.convx.music.utils.ArtState.Ready)?.url ?: fallbackHighRes
+    val thumbnailUrl = remember(rawUrl) {
+        com.convx.music.ui.utils.resizeHighResArtworkUrl(rawUrl, 1200)
+    }
     val (heightOverride) = rememberPreference(HomeHeroCardHeightOverrideKey, 0)
     val cardShape = rememberHomeCardShape()
 
@@ -135,9 +146,13 @@ fun HomeHeroCard(
             // remember's calculation lambda — read them here, capture into the key set.
             val request = remember(thumbnailUrl, maxWidth, maxHeight, context, density) {
                 with(density) {
+                    val wPx = maxOf(maxWidth.roundToPx(), 1000)
+                    val hPx = maxOf(maxHeight.roundToPx(), 750)
                     ImageRequest.Builder(context)
                         .data(thumbnailUrl)
-                        .size(maxWidth.roundToPx(), maxHeight.roundToPx())
+                        .apply { thumbnailUrl?.let(::diskCacheKey) }
+                        .size(CoilSize(wPx, hPx))
+                        .allowHardware(true)
                         .crossfade(false)
                         .build()
                 }
@@ -146,10 +161,24 @@ fun HomeHeroCard(
             // BoxWithConstraintsScope, so `maxWidth` is no longer resolvable there.
             val frostBlurDp = HeroFrostBlurRadius.value *
                 (LocalConfiguration.current.screenWidthDp / maxWidth.value)
+            val cardAspect = maxWidth / maxHeight
+            var wideArt by remember(thumbnailUrl) { mutableStateOf(false) }
+            if (wideArt) {
+                BlurredBackdropImage(
+                    model = thumbnailUrl,
+                    screenBlurRadiusDp = frostBlurDp,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             AsyncImage(
                 model = request,
                 contentDescription = "$title — $subtitle",
-                contentScale = ContentScale.Crop,
+                contentScale = if (wideArt) ContentScale.Fit else ContentScale.Crop,
+                onSuccess = { state ->
+                    val image = state.result.image
+                    wideArt = image.width.toFloat() / image.height.coerceAtLeast(1) > cardAspect * 1.15f
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {

@@ -49,7 +49,6 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
 
     private var lowPass: Array<Array<Biquad>> = emptyArray()
     private var highPass: Array<Array<Biquad>> = emptyArray()
-    private var borrowedOutput = AudioProcessor.EMPTY_BUFFER
 
     fun snapToTargets() {
         snapRequested = true
@@ -81,7 +80,6 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         appliedLowPass = Float.NaN
         appliedHighPass = Float.NaN
         snapRequested = false
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         return inputAudioFormat
     }
 
@@ -97,7 +95,6 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0 || channels == 0) return
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
         if (snapRequested) {
             snapRequested = false
             currentLowPass = lowPassHz
@@ -107,8 +104,9 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         }
 
         if (isOpen()) {
-            borrowedOutput = inputBuffer.slice().order(ByteOrder.nativeOrder())
-            inputBuffer.position(inputBuffer.limit())
+            val out = replaceOutputBuffer(remaining).order(inputBuffer.order())
+            out.put(inputBuffer)
+            out.flip()
             return
         }
 
@@ -172,7 +170,7 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         return sample
     }
 
-    private fun clamp(sample: Double): Short = sample.coerceIn(MIN_SAMPLE, MAX_SAMPLE).toInt().toShort()
+    private fun clamp(sample: Double): Short = PcmLimiter.softLimitPcm16(sample)
 
     private fun advanceCutoffs(frames: Int) {
         val targetLow = lowPassHz
@@ -202,15 +200,6 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
             (channels != 2 || currentWidth >= 0.999f && stereoWidth >= 0.999f &&
                 abs(currentPan) <= PAN_EPSILON && abs(pan) <= PAN_EPSILON)
 
-    override fun getOutput(): ByteBuffer {
-        val processed = super.getOutput()
-        val borrowed = borrowedOutput
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
-        return if (borrowed.hasRemaining()) borrowed else processed
-    }
-
-    override fun isEnded(): Boolean = super.isEnded() && !borrowedOutput.hasRemaining()
-
     override fun onFlush() {
         lowPass.forEach { channel -> channel.forEach { it.reset() } }
         highPass.forEach { channel -> channel.forEach { it.reset() } }
@@ -218,7 +207,6 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         currentHighPass = highPassHz
         currentWidth = stereoWidth.coerceIn(0f, 1f)
         currentPan = pan
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     override fun onReset() {
@@ -233,7 +221,6 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         stereoWidth = 1f
         pan = 0f
         snapToTargets()
-        borrowedOutput = AudioProcessor.EMPTY_BUFFER
     }
 
     companion object {

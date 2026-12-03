@@ -643,7 +643,7 @@ fun HomeScreen(
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(16.dp)
+                                        .padding(horizontal = AppPage.Gutter, vertical = 16.dp)
                                         .homeCardRim(wrappedCardShape),
                                     colors = CardDefaults.cardColors(
                                         containerColor = LocalContentColor.current.copy(alpha = 0.1f),
