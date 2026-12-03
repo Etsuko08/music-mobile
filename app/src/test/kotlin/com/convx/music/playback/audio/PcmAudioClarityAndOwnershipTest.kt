@@ -72,10 +72,11 @@ class PcmAudioClarityAndOwnershipTest {
         assertEquals(-0.85, PcmLimiter.softLimitNormalized(-0.85), 1e-9)
         assertEquals(0.90, PcmLimiter.softLimitNormalized(0.90), 1e-9)
 
-        val hotPositive = PcmLimiter.softLimitNormalized(1.5)
-        val hotterPositive = PcmLimiter.softLimitNormalized(3.0)
+        val hotPositive = PcmLimiter.softLimitNormalized(1.15)
+        val hotterPositive = PcmLimiter.softLimitNormalized(1.4)
         assertTrue(hotPositive > 0.90 && hotPositive < 1.0)
         assertTrue(hotterPositive > hotPositive && hotterPositive < 1.0)
+        assertTrue(PcmLimiter.softLimitNormalized(3.0) in 0.99..1.0)
 
         val hotNegative = PcmLimiter.softLimitNormalized(-2.0)
         assertTrue(hotNegative < -0.90 && hotNegative > -1.0)

@@ -5279,7 +5279,9 @@ internal fun computeNormalizationGainMb(
     loudnessDb: Double?,
     perceptualLoudnessDb: Double?,
 ): Int? {
-    val loudness = (loudnessDb ?: perceptualLoudnessDb)?.takeIf { it.isFinite() } ?: return null
+    val loudness = loudnessDb?.takeIf { it.isFinite() }
+        ?: perceptualLoudnessDb?.takeIf { it.isFinite() }
+        ?: return null
     val targetGainMb = kotlin.math.round(-loudness * 100.0).toInt()
     return targetGainMb.coerceIn(NORMALIZATION_MIN_GAIN_MB, NORMALIZATION_MAX_GAIN_MB)
 }
